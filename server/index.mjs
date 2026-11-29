@@ -7,7 +7,8 @@
  * Позже — сессия/basic auth; ключ в UI служащим не светим.
  */
 import { createServer } from 'node:http'
-import { resolve, dirname } from 'node:path'
+import { readFileSync, existsSync } from 'node:fs'
+import { resolve, dirname, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import QRCode from 'qrcode'
 import { loadEnv } from './load-env.mjs'
@@ -19,7 +20,20 @@ import {
   startScheduleCron
 } from './schedule.mjs'
 import { buildMeditation } from './meditation.mjs'
-import { ensureWa, getWaGroupInfo, getWaQr, getWaStatus, sendWaText } from './wa.mjs'
+import {
+  cancelFlyer,
+  createFlyer,
+  deleteFlyer,
+  flyerDryRunEnabled,
+  getFlyer,
+  getFlyerRaw,
+  listFlyers,
+  processFlyerWindows,
+  resolveFlyerImagePath,
+  sendFlyerById
+} from './flyers.mjs'
+import { parseMultipart } from './multipart.mjs'
+import { ensureWa, getWaGroupInfo, getWaQr, getWaStatus, sendWaImage, sendWaText } from './wa.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -133,7 +147,139 @@ async function sendTelegram(text, { parseMode } = {}) {
   }
 }
 
+async function sendTelegramPhoto(imagePath, caption) {
+  const token = process.env.TELEGRAM_BOT_TOKEN
+  const chatId = process.env.TELEGRAM_CHAT_ID
+  if (!token || !chatId) {
+    return { ok: false, error: 'Telegram не настроен (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID)' }
+  }
+  const buf = readFileSync(imagePath)
+  const name = `flyer${extname(imagePath) || '.jpg'}`
+  const fd = new FormData()
+  fd.append('chat_id', chatId)
+  if (caption) fd.append('caption', caption.slice(0, 1024))
+  fd.append('photo', new Blob([buf]), name)
+  const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+    method: 'POST',
+    body: fd
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok || !data.ok) {
+    return { ok: false, error: data?.description || `Telegram photo HTTP ${res.status}`, detail: data }
+  }
+  return { ok: true, messageId: data?.result?.message_id ?? null }
+}
+
+async function uploadMaxImage(imagePath) {
+  const token = process.env.MAX_BOT_TOKEN
+  if (!token) throw new Error('MAX_BOT_TOKEN нет')
+  const init = await fetch(`${MAX_API}/uploads?type=image`, {
+    method: 'POST',
+    headers: { Authorization: token }
+  })
+  const initBody = await init.json().catch(() => ({}))
+  if (!init.ok || !initBody.url) {
+    throw new Error(initBody?.message || `MAX uploads HTTP ${init.status}`)
+  }
+  const buf = readFileSync(imagePath)
+  const name = `flyer${extname(imagePath) || '.jpg'}`
+  const fd = new FormData()
+  fd.append('data', new Blob([buf]), name)
+  const up = await fetch(initBody.url, {
+    method: 'POST',
+    headers: { Authorization: token },
+    body: fd
+  })
+  const upBody = await up.json().catch(() => ({}))
+  const attachToken = upBody.token || initBody.token || upBody?.photos?.[0]?.token
+  if (!up.ok && !attachToken) {
+    throw new Error(upBody?.message || `MAX upload file HTTP ${up.status}`)
+  }
+  if (!attachToken) throw new Error('MAX: нет token после upload')
+  return attachToken
+}
+
+async function sendMaxPhoto(imagePath, text) {
+  const token = process.env.MAX_BOT_TOKEN
+  const chatId = process.env.MAX_CHAT_ID
+  if (!token || !chatId) {
+    return { ok: false, error: 'MAX не настроен (MAX_BOT_TOKEN / MAX_CHAT_ID)' }
+  }
+  try {
+    const attachToken = await uploadMaxImage(imagePath)
+    const url = `${MAX_API}/messages?chat_id=${encodeURIComponent(chatId)}`
+    const payload = {
+      text: text || '',
+      attachments: [{ type: 'image', payload: { token: attachToken } }]
+    }
+    let lastErr = null
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (attempt) await new Promise(r => setTimeout(r, 800 * attempt))
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { Authorization: token, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      })
+      const data = await res.json().catch(() => ({}))
+      if (res.ok) {
+        return { ok: true, url: data?.message?.url, mid: data?.message?.body?.mid }
+      }
+      lastErr = data
+      const code = data?.code || data?.message || ''
+      if (!String(code).includes('attachment.not.ready') && !String(code).includes('not.processed')) {
+        return { ok: false, error: `MAX HTTP ${res.status}`, detail: data }
+      }
+    }
+    return { ok: false, error: 'MAX attachment.not.ready', detail: lastErr }
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 const ALLOWED_CHANNELS = new Set(['telegram', 'max', 'whatsapp'])
+
+/** Флаер: фото+caption или только текст по каналам. */
+async function dispatchFlyerMessage({ text, imagePath, channels }) {
+  /** @type {Record<string, { ok?: boolean, error?: string }>} */
+  const results = {}
+  const jobs = []
+  const hasImage = Boolean(imagePath && existsSync(imagePath))
+
+  if (channels.includes('telegram')) {
+    jobs.push(
+      (hasImage ? sendTelegramPhoto(imagePath, text) : sendTelegram(text))
+        .then(r => { results.telegram = r })
+    )
+  }
+  if (channels.includes('max')) {
+    jobs.push(
+      (hasImage ? sendMaxPhoto(imagePath, text) : sendMax(text))
+        .then(r => { results.max = r })
+    )
+  }
+  if (channels.includes('whatsapp')) {
+    jobs.push(
+      (hasImage
+        ? sendWaImage(readFileSync(imagePath), text)
+        : sendWaText(text)
+      ).then(r => { results.whatsapp = r })
+    )
+  }
+  await Promise.all(jobs)
+  return results
+}
+
+function parseChannelsField(raw) {
+  if (Array.isArray(raw)) return raw.filter(c => ALLOWED_CHANNELS.has(c))
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw)
+      if (Array.isArray(parsed)) return parsed.filter(c => ALLOWED_CHANNELS.has(c))
+    } catch { /* csv */ }
+    return raw.split(/[,\s]+/).map(s => s.trim()).filter(c => ALLOWED_CHANNELS.has(c))
+  }
+  return []
+}
 
 function textForChannel(payload, channel) {
   if (typeof payload === 'string') return payload
@@ -446,6 +592,95 @@ const server = createServer(async (req, res) => {
     }
   }
 
+  // ——— Флаеры ———
+  if (req.method === 'GET' && url.pathname === '/api/flyers') {
+    return json(res, 200, {
+      ok: true,
+      flyers: listFlyers(),
+      dryRunEnv: flyerDryRunEnabled()
+    })
+  }
+
+  const flyerImageMatch = url.pathname.match(/^\/api\/flyers\/([^/]+)\/image$/)
+  if (req.method === 'GET' && flyerImageMatch) {
+    const flyer = getFlyerRaw(flyerImageMatch[1])
+    const path = resolveFlyerImagePath(flyer)
+    if (!path || !existsSync(path)) {
+      return json(res, 404, { ok: false, error: 'нет картинки' })
+    }
+    const buf = readFileSync(path)
+    const ext = extname(path).toLowerCase()
+    const type = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg'
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Content-Length': buf.length,
+      'Cache-Control': 'private, max-age=3600'
+    })
+    return res.end(buf)
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/flyers') {
+    if (!requireApiKey(req, res, url)) return
+    try {
+      const { fields, file } = await parseMultipart(req)
+      const flyer = createFlyer({
+        title: fields.title || '',
+        eventDate: fields.eventDate || '',
+        caption: fields.caption || '',
+        place: fields.place || '',
+        type: fields.type || 'other',
+        channels: parseChannelsField(fields.channels),
+        file
+      })
+      return json(res, 201, { ok: true, flyer })
+    } catch (err) {
+      const status = err?.status || 400
+      return json(res, status, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'flyer create error'
+      })
+    }
+  }
+
+  const flyerSendMatch = url.pathname.match(/^\/api\/flyers\/([^/]+)\/send$/)
+  if (req.method === 'POST' && flyerSendMatch) {
+    if (!requireApiKey(req, res, url)) return
+    try {
+      const out = await sendFlyerById(
+        flyerSendMatch[1],
+        'manual',
+        dispatchFlyerMessage,
+        { dryRun: flyerDryRunEnabled() }
+      )
+      return json(res, out.ok ? 200 : 502, out)
+    } catch (err) {
+      return json(res, err?.status || 500, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'flyer send error'
+      })
+    }
+  }
+
+  const flyerIdMatch = url.pathname.match(/^\/api\/flyers\/([^/]+)$/)
+  if (flyerIdMatch) {
+    const id = flyerIdMatch[1]
+    if (req.method === 'GET') {
+      const flyer = getFlyer(id)
+      if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
+      return json(res, 200, { ok: true, flyer })
+    }
+    if (req.method === 'DELETE') {
+      if (!requireApiKey(req, res, url)) return
+      if (url.searchParams.get('hard') === '1') {
+        const ok = deleteFlyer(id)
+        return json(res, ok ? 200 : 404, { ok })
+      }
+      const flyer = cancelFlyer(id)
+      if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
+      return json(res, 200, { ok: true, flyer })
+    }
+  }
+
   json(res, 404, { ok: false, error: 'not found' })
 })
 
@@ -464,6 +699,12 @@ server.listen(PORT, HOST, () => {
       'med=', out.meditation?.title || '—',
       'meetings=', out.digest?.count
     )
+    try {
+      const fly = await processFlyerWindows(dispatchFlyerMessage)
+      console.log(`[flyers] ${trigger} windows`, fly.count, fly.dryRun ? 'dry-run' : '')
+    } catch (err) {
+      console.warn('[flyers] windows failed', err instanceof Error ? err.message : err)
+    }
   })
 
   if (process.env.WA_SKIP_CONNECT === '1' || (process.env.WA_SKIP_CONNECT !== '0' && process.env.WA_ALLOW_CONNECT !== '1' && process.env.NODE_ENV !== 'production' && process.env.WA_PROFILE !== 'prod')) {

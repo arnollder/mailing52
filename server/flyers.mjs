@@ -1,0 +1,347 @@
+/**
+ * Флаеры: CRUD + окна D−7 / D−3 / D−0 + ручная отправка.
+ */
+import { randomUUID } from 'node:crypto'
+import {
+  mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync, readdirSync
+} from 'node:fs'
+import { resolve, dirname, extname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { moscowNow } from './schedule.mjs'
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(__dirname, '..')
+const DATA_DIR = resolve(ROOT, 'data')
+const FLYERS_JSON = resolve(DATA_DIR, 'flyers.json')
+const FLYERS_FILES = resolve(DATA_DIR, 'flyers')
+
+const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+const WINDOW_BY_DAYS = { 7: 'd7', 3: 'd3', 0: 'd0' }
+
+function loadList() {
+  try {
+    if (!existsSync(FLYERS_JSON)) return []
+    const raw = JSON.parse(readFileSync(FLYERS_JSON, 'utf8'))
+    return Array.isArray(raw) ? raw : []
+  } catch {
+    return []
+  }
+}
+
+function saveList(list) {
+  mkdirSync(DATA_DIR, { recursive: true })
+  writeFileSync(FLYERS_JSON, JSON.stringify(list, null, 2), 'utf8')
+}
+
+function publicFlyer(f) {
+  if (!f) return null
+  return {
+    ...f,
+    hasImage: Boolean(f.imagePath),
+    imageUrl: f.imagePath ? `/api/flyers/${f.id}/image` : null
+  }
+}
+
+export function listFlyers() {
+  return loadList()
+    .slice()
+    .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
+    .map(publicFlyer)
+}
+
+export function getFlyer(id) {
+  return publicFlyer(loadList().find(f => f.id === id) || null)
+}
+
+export function getFlyerRaw(id) {
+  return loadList().find(f => f.id === id) || null
+}
+
+export function resolveFlyerImagePath(flyer) {
+  if (!flyer?.imagePath || !flyer?.id) return null
+  const base = resolve(FLYERS_FILES, flyer.id)
+  const name = String(flyer.imagePath).split(/[/\\]/).pop()
+  if (!name || name.includes('..')) return null
+  const safe = resolve(base, name)
+  if (!safe.startsWith(base + '/') && safe !== base) return null
+  return existsSync(safe) ? safe : null
+}
+
+function ymdToUtcMs(ymd) {
+  const [y, m, d] = ymd.split('-').map(Number)
+  return Date.UTC(y, m - 1, d, 12, 0, 0)
+}
+
+export function daysUntilEvent(eventDate, todayYmd = moscowNow().ymd) {
+  return Math.round((ymdToUtcMs(eventDate) - ymdToUtcMs(todayYmd)) / 86_400_000)
+}
+
+function windowKeyForDays(days) {
+  return WINDOW_BY_DAYS[days] || null
+}
+
+/** Окно уже «закрыто» для текущего режима dry-run/боевого. */
+function windowConsumed(flyer, key, dryRun) {
+  const v = flyer.sentWindows?.[key]
+  if (!v) return false
+  if (typeof v === 'object' && v.dryRun) return Boolean(dryRun)
+  return true
+}
+
+export function flyerDryRunEnabled() {
+  return process.env.FLYER_DRY_RUN === '1'
+}
+
+export function formatEventDateRu(ymd) {
+  try {
+    const [y, m, d] = ymd.split('-').map(Number)
+    return new Intl.DateTimeFormat('ru-RU', {
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC'
+    }).format(new Date(Date.UTC(y, m - 1, d)))
+  } catch {
+    return ymd
+  }
+}
+
+/**
+ * @param {'d7'|'d3'|'d0'|'manual'} window
+ * @param {{ title: string, eventDate: string, caption?: string }} flyer
+ */
+export function buildFlyerCaption(window, flyer) {
+  const dateRu = formatEventDateRu(flyer.eventDate)
+  let head = 'Анонс'
+  if (window === 'd7') head = 'Через 7 дней'
+  else if (window === 'd3') head = 'Через 3 дня'
+  else if (window === 'd0') head = 'Сегодня'
+  const lines = [
+    `${head} · ${flyer.title} · ${dateRu}`
+  ]
+  if (flyer.place) lines.push(flyer.place)
+  const cap = String(flyer.caption || '').trim()
+  if (cap) {
+    lines.push('')
+    lines.push(cap)
+  }
+  return lines.join('\n')
+}
+
+function validatePayload({ title, eventDate, caption, channels, hasFile }) {
+  if (!title?.trim()) return 'нужно название'
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(eventDate || '')) return 'дата мероприятия YYYY-MM-DD'
+  if (!Array.isArray(channels) || !channels.length) return 'выбери канал'
+  if (!hasFile && !String(caption || '').trim()) return 'нужен флаер и/или текст'
+  return null
+}
+
+/**
+ * @param {{
+ *   title: string,
+ *   eventDate: string,
+ *   caption?: string,
+ *   place?: string,
+ *   type?: string,
+ *   channels: string[],
+ *   file?: { buffer: Buffer, filename: string, mime: string } | null
+ * }} input
+ */
+export function createFlyer(input) {
+  const err = validatePayload({
+    title: input.title,
+    eventDate: input.eventDate,
+    caption: input.caption,
+    channels: input.channels,
+    hasFile: Boolean(input.file?.buffer?.length)
+  })
+  if (err) throw Object.assign(new Error(err), { status: 400 })
+
+  if (input.file?.buffer?.length) {
+    const mime = input.file.mime || ''
+    const okExt = /\.(jpe?g|png|webp|gif)$/i.test(input.file.filename || '')
+    const okMime = ALLOWED_MIME.has(mime)
+    if (mime && mime !== 'application/octet-stream' && !okMime) {
+      throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
+    }
+    if (!okMime && !okExt) {
+      throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
+    }
+  }
+
+  const id = randomUUID().slice(0, 8)
+  const now = new Date().toISOString()
+  let imagePath = null
+
+  if (input.file?.buffer?.length) {
+    const dir = join(FLYERS_FILES, id)
+    mkdirSync(dir, { recursive: true })
+    const ext = extname(input.file.filename) || mimeExt(input.file.mime) || '.jpg'
+    const name = `flyer${ext}`
+    writeFileSync(join(dir, name), input.file.buffer)
+    imagePath = `data/flyers/${id}/${name}`
+  }
+
+  const flyer = {
+    id,
+    title: input.title.trim(),
+    type: input.type || 'other',
+    eventDate: input.eventDate,
+    place: String(input.place || '').trim(),
+    caption: String(input.caption || '').trim(),
+    channels: input.channels,
+    status: 'scheduled',
+    imagePath,
+    sentWindows: {},
+    createdAt: now,
+    updatedAt: now
+  }
+
+  const list = loadList()
+  list.unshift(flyer)
+  saveList(list)
+  return publicFlyer(flyer)
+}
+
+function mimeExt(mime) {
+  if (mime === 'image/png') return '.png'
+  if (mime === 'image/webp') return '.webp'
+  if (mime === 'image/gif') return '.gif'
+  if (mime === 'image/jpeg') return '.jpg'
+  return ''
+}
+
+export function cancelFlyer(id) {
+  const list = loadList()
+  const i = list.findIndex(f => f.id === id)
+  if (i < 0) return null
+  list[i] = { ...list[i], status: 'cancelled', updatedAt: new Date().toISOString() }
+  saveList(list)
+  return publicFlyer(list[i])
+}
+
+export function deleteFlyer(id) {
+  const list = loadList()
+  const i = list.findIndex(f => f.id === id)
+  if (i < 0) return false
+  const [removed] = list.splice(i, 1)
+  saveList(list)
+  try {
+    const dir = join(FLYERS_FILES, id)
+    if (existsSync(dir)) {
+      for (const name of readdirSync(dir)) unlinkSync(join(dir, name))
+    }
+  } catch { /* ignore */ }
+  return Boolean(removed)
+}
+
+/**
+ * @param {(opts: { text: string, imagePath: string | null, channels: string[] }) => Promise<Record<string, {ok?: boolean, error?: string}>>} sendFn
+ * @param {{ dryRun?: boolean }} [opts]
+ */
+export async function sendFlyerById(id, window, sendFn, opts = {}) {
+  const list = loadList()
+  const i = list.findIndex(f => f.id === id)
+  if (i < 0) throw Object.assign(new Error('флаер не найден'), { status: 404 })
+  const flyer = list[i]
+  if (flyer.status === 'cancelled') {
+    throw Object.assign(new Error('флаер отменён'), { status: 400 })
+  }
+
+  const text = buildFlyerCaption(window, flyer)
+  const imageAbs = resolveFlyerImagePath(flyer)
+  const imagePath = imageAbs || null
+
+  if (!imagePath && !String(flyer.caption || '').trim() && !flyer.title) {
+    throw Object.assign(new Error('нечего отправлять'), { status: 400 })
+  }
+
+  const dryRun = Boolean(opts.dryRun)
+  let results
+  if (dryRun) {
+    results = Object.fromEntries(
+      flyer.channels.map(c => [c, { ok: true, dryRun: true }])
+    )
+  } else {
+    results = await sendFn({
+      text,
+      imagePath,
+      channels: flyer.channels
+    })
+  }
+
+  const anyOk = Object.values(results).some(r => r?.ok)
+  const allOk = flyer.channels.every(c => results[c]?.ok)
+  const sentWindows = { ...(flyer.sentWindows || {}) }
+  const nowIso = new Date().toISOString()
+
+  // Автоокна: помечаем только allOk (или dry-run allOk). Partial — без метки, чтобы можно было дожать.
+  // Dry-run метка не блокирует боевую отправку позже (см. windowConsumed).
+  if (window === 'manual') {
+    if (anyOk) {
+      sentWindows.manual = [...(sentWindows.manual || []), dryRun ? { at: nowIso, dryRun: true } : nowIso]
+    }
+  } else if (allOk) {
+    sentWindows[window] = dryRun ? { at: nowIso, dryRun: true } : nowIso
+  }
+
+  let status = flyer.status
+  if (window === 'd0' && allOk && !dryRun) status = 'sent'
+  list[i] = {
+    ...flyer,
+    sentWindows,
+    status,
+    updatedAt: nowIso
+  }
+  saveList(list)
+
+  return {
+    ok: anyOk,
+    allOk,
+    dryRun,
+    results,
+    flyer: publicFlyer(list[i]),
+    text,
+    window
+  }
+}
+
+/**
+ * Автоокна на сегодня (МСК). Вызывать после morning pack.
+ * @param {(opts: { text: string, imagePath: string | null, channels: string[] }) => Promise<Record<string, {ok?: boolean, error?: string}>>} sendFn
+ */
+export async function processFlyerWindows(sendFn, opts = {}) {
+  const today = moscowNow().ymd
+  // Не наследуем SCHEDULE_DRY_RUN — иначе тестовый dry расписания сжигает окна флаеров
+  const dryRun = opts.dryRun === true || flyerDryRunEnabled()
+  const list = loadList()
+  const due = []
+
+  for (const f of list) {
+    if (f.status !== 'scheduled') continue
+    const days = daysUntilEvent(f.eventDate, today)
+    const key = windowKeyForDays(days)
+    if (!key) continue
+    if (windowConsumed(f, key, dryRun)) continue
+    due.push({ id: f.id, window: key, days, title: f.title })
+  }
+
+  due.sort((a, b) => a.days - b.days || a.title.localeCompare(b.title, 'ru'))
+
+  const outs = []
+  for (const item of due) {
+    try {
+      const out = await sendFlyerById(item.id, item.window, sendFn, { dryRun })
+      outs.push({ id: item.id, window: item.window, ...out })
+      console.log('[flyers]', item.window, item.title, out.allOk ? 'allOk' : out.ok ? 'partial' : 'fail')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      console.warn('[flyers]', item.window, item.id, msg)
+      outs.push({ id: item.id, window: item.window, ok: false, error: msg })
+    }
+  }
+
+  return { ok: true, today, count: outs.length, results: outs, dryRun }
+}
+
+export { FLYERS_FILES }

@@ -14,6 +14,7 @@
   "dependencies": {
     "@hapi/boom": "^10.0.1",
     "@whiskeysockets/baileys": "7.0.0-rc14",
+    "busboy": "^1.6.0",
     "lucide-vue-next": "^0.563.0",
     "pino": "^10.4.0",
     "qrcode": "^1.5.4",
@@ -23,6 +24,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.17",
+    "@types/busboy": "^1.5.5",
     "@types/node": "^26.6.10",
     "@types/qrcode": "^1.5.6",
     "@vitejs/plugin-vue": "^6.0.2",

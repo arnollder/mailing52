@@ -1,18 +1,44 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { CalendarDays, Megaphone, Radio, Upload } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { statusClass, statusLabel, useChannels } from '@/composables/useChannels'
-import { channelMeta, flyers, groups, urgentHistory } from '@/data/mock'
+import { channelMeta, groups, urgentHistory } from '@/data/mock'
 
-const upcoming = flyers
-  .filter(f => f.status !== 'sent')
-  .slice(0, 3)
-  .map(f => ({ title: f.title, when: f.date, place: f.place }))
+type FlyerBrief = {
+  id: string
+  title: string
+  eventDate: string
+  place?: string
+  status: string
+}
 
-const flyerInWork = flyers.filter(f => f.status !== 'sent').length
+const liveFlyers = ref<FlyerBrief[]>([])
+
+const upcoming = computed(() =>
+  liveFlyers.value
+    .filter(f => f.status === 'scheduled')
+    .slice()
+    .sort((a, b) => a.eventDate.localeCompare(b.eventDate))
+    .slice(0, 3)
+    .map(f => ({
+      title: f.title,
+      when: f.eventDate,
+      place: f.place || '—'
+    }))
+)
+
+const flyerInWork = computed(() => liveFlyers.value.filter(f => f.status === 'scheduled').length)
 const { channels, onlineCount } = useChannels()
 const channelTotal = computed(() => channels.value.length || 3)
+
+onMounted(async () => {
+  try {
+    const res = await fetch('/api/flyers')
+    const data = await res.json().catch(() => ({})) as { ok?: boolean, flyers?: FlyerBrief[] }
+    if (res.ok && data.ok) liveFlyers.value = data.flyers || []
+  } catch { /* ignore */ }
+})
 </script>
 
 <template>
@@ -86,10 +112,13 @@ const channelTotal = computed(() => channels.value.length || 3)
               Флаеры
             </RouterLink>
           </div>
-          <ul class="flex flex-col gap-2">
+          <ul
+            v-if="upcoming.length"
+            class="flex flex-col gap-2"
+          >
             <li
               v-for="item in upcoming"
-              :key="item.title"
+              :key="item.title + item.when"
               class="flex gap-3 rounded-xl bg-[var(--desk-elevated)]/80 px-3.5 py-3 ring-1 ring-[var(--desk-line)]"
             >
               <span class="mt-1.5 size-2 shrink-0 rounded-full bg-moss-500/80" />
@@ -103,6 +132,12 @@ const channelTotal = computed(() => channels.value.length || 3)
               </div>
             </li>
           </ul>
+          <p
+            v-else
+            class="text-sm text-[var(--desk-muted)]"
+          >
+            В очереди пока пусто.
+          </p>
         </section>
 
         <section class="flex flex-col gap-4">

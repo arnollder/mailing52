@@ -48,6 +48,15 @@ pnpm wa:send "тест"    # шлёт с локальной сессии (есл
 - `GET /api/schedule/preview`, `GET /api/schedule/status`, `POST /api/schedule/send`
 - `SCHEDULE_DRY_RUN=1` / `SCHEDULE_CRON_DISABLE=1`
 
+### Флаеры
+
+- UI → **Флаеры**: картинка и/или текст + дата мероприятия → очередь
+- После утреннего pack в тот же 06:00: окна **D−7 / D−3 / D−0** (не дублируются)
+- Кнопка **Отправить сейчас** — принудительно
+- `GET/POST /api/flyers`, `POST /api/flyers/:id/send`, `DELETE /api/flyers/:id`
+- `FLYER_DRY_RUN=1` — не слать флаеры реально (отдельно от `SCHEDULE_DRY_RUN`)
+- Файлы в `data/flyers/` (не в git)
+
 ## Build / deploy
 
 ```bash

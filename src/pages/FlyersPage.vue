@@ -1,25 +1,43 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
-import { Award, BookOpen, Send, Upload, Users, X } from 'lucide-vue-next'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { Send, Trash2, Upload, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { useToast } from '@/composables/useToast'
-import {
-  channelMeta,
-  eventTypeLabel,
-  flyers,
-  type Channel,
-  type EventType,
-  type Flyer
-} from '@/data/mock'
+import { channelMeta, eventTypeLabel, type Channel, type EventType } from '@/data/mock'
+
+type FlyerApi = {
+  id: string
+  title: string
+  type: EventType | string
+  eventDate: string
+  place?: string
+  caption?: string
+  channels: Channel[]
+  status: 'scheduled' | 'sent' | 'cancelled' | string
+  hasImage?: boolean
+  imageUrl?: string | null
+  sentWindows?: {
+    d7?: string | { at?: string, dryRun?: boolean }
+    d3?: string | { at?: string, dryRun?: boolean }
+    d0?: string | { at?: string, dryRun?: boolean }
+    manual?: Array<string | { at?: string, dryRun?: boolean }>
+  }
+}
 
 const toast = useToast()
-const open = ref(false)
+const createOpen = ref(false)
+const detail = ref<FlyerApi | null>(null)
+const loading = ref(false)
+const saving = ref(false)
+const sendingId = ref<string | null>(null)
 const files = ref<File | null>(null)
+const flyers = ref<FlyerApi[]>([])
+const dryRunEnv = ref(false)
 
 const form = reactive({
   title: '',
   type: 'meeting' as EventType,
-  date: '',
+  eventDate: '',
   place: '',
   channels: ['telegram', 'max', 'whatsapp'] as Channel[],
   caption: ''
@@ -28,22 +46,56 @@ const form = reactive({
 const allChannels: Channel[] = ['telegram', 'max', 'whatsapp']
 const typeKeys = Object.keys(eventTypeLabel) as EventType[]
 
-const statusLabel: Record<Flyer['status'], string> = {
-  draft: 'черновик',
+const statusLabel: Record<string, string> = {
   scheduled: 'в очереди',
-  sent: 'отправлен'
+  sent: 'отправлен',
+  cancelled: 'отменён'
 }
 
-const previewClass: Record<Flyer['preview'], string> = {
-  meeting: 'flyer-preview-meeting',
-  seminar: 'flyer-preview-seminar',
-  anniversary: 'flyer-preview-anniversary'
+const channelShort: Record<Channel, string> = {
+  telegram: 'TG',
+  max: 'MX',
+  whatsapp: 'WA'
 }
 
-const previewIcon = {
-  meeting: Users,
-  seminar: BookOpen,
-  anniversary: Award
+const canSave = computed(() => {
+  const hasMedia = Boolean(files.value) || form.caption.trim().length > 0
+  return Boolean(form.title.trim() && form.eventDate && form.channels.length && hasMedia)
+})
+
+function windowState(f: FlyerApi, key: 'd7' | 'd3' | 'd0') {
+  const v = f.sentWindows?.[key]
+  if (!v) return 'wait'
+  if (typeof v === 'object' && v.dryRun) return 'dry'
+  return 'sent'
+}
+
+function windowBadge(f: FlyerApi, key: 'd7' | 'd3' | 'd0') {
+  const s = windowState(f, key)
+  if (s === 'sent') return 'ушло'
+  if (s === 'dry') return 'dry'
+  return 'ждёт'
+}
+
+function windowsShort(f: FlyerApi) {
+  const mark = (k: 'd7' | 'd3' | 'd0') => {
+    const s = windowState(f, k)
+    if (s === 'sent') return '✓'
+    if (s === 'dry') return 'd'
+    return '·'
+  }
+  return `7:${mark('d7')} 3:${mark('d3')} 0:${mark('d0')}`
+}
+
+function formatDate(ymd: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(ymd)) return ymd
+  const [y, m, d] = ymd.split('-').map(Number)
+  return new Intl.DateTimeFormat('ru-RU', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+    timeZone: 'UTC'
+  }).format(new Date(Date.UTC(y, m - 1, d)))
 }
 
 function onFile(e: Event) {
@@ -57,23 +109,168 @@ function toggleChannel(c: Channel) {
   else form.channels.push(c)
 }
 
-function publish() {
-  if (!form.title || !files.value) {
-    toast.add({ title: 'Нужны название и файл флаера', tone: 'warning' })
-    return
-  }
-  toast.add({
-    title: 'Пока мок — не уходит в каналы',
-    description: form.title,
-    tone: 'info'
-  })
-  open.value = false
+function resetForm() {
   files.value = null
   form.title = ''
-  form.date = ''
+  form.eventDate = ''
   form.place = ''
   form.caption = ''
+  form.type = 'meeting'
+  form.channels = ['telegram', 'max', 'whatsapp']
 }
+
+function openDetail(f: FlyerApi) {
+  detail.value = f
+}
+
+function closeDetail() {
+  detail.value = null
+}
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return
+  if (detail.value) {
+    closeDetail()
+    return
+  }
+  if (createOpen.value) createOpen.value = false
+}
+
+async function loadFlyers() {
+  loading.value = true
+  try {
+    const res = await fetch('/api/flyers')
+    const data = await res.json().catch(() => ({})) as {
+      ok?: boolean
+      flyers?: FlyerApi[]
+      dryRunEnv?: boolean
+      error?: string
+    }
+    if (!res.ok || !data.ok) {
+      toast.add({ title: 'Не загрузились флаеры', description: data.error || `HTTP ${res.status}`, tone: 'error' })
+      return
+    }
+    flyers.value = data.flyers || []
+    dryRunEnv.value = Boolean(data.dryRunEnv)
+    if (detail.value) {
+      detail.value = flyers.value.find(f => f.id === detail.value?.id) || null
+    }
+  } catch (err) {
+    toast.add({
+      title: 'Сеть / API',
+      description: err instanceof Error ? err.message : 'ошибка',
+      tone: 'error'
+    })
+  } finally {
+    loading.value = false
+  }
+}
+
+async function publish() {
+  if (!canSave.value) {
+    toast.add({ title: 'Нужны название, дата и флаер или текст', tone: 'warning' })
+    return
+  }
+  saving.value = true
+  try {
+    const fd = new FormData()
+    fd.append('title', form.title.trim())
+    fd.append('eventDate', form.eventDate)
+    fd.append('caption', form.caption.trim())
+    fd.append('place', form.place.trim())
+    fd.append('type', form.type)
+    fd.append('channels', JSON.stringify(form.channels))
+    if (files.value) fd.append('file', files.value)
+
+    const res = await fetch('/api/flyers', { method: 'POST', body: fd })
+    const data = await res.json().catch(() => ({})) as { ok?: boolean, flyer?: FlyerApi, error?: string }
+    if (!res.ok || !data.ok) {
+      toast.add({ title: 'Не сохранилось', description: data.error || `HTTP ${res.status}`, tone: 'error' })
+      return
+    }
+    toast.add({ title: 'Флаер в очереди', description: data.flyer?.title, tone: 'success' })
+    createOpen.value = false
+    resetForm()
+    await loadFlyers()
+  } catch (err) {
+    toast.add({
+      title: 'Сеть / API',
+      description: err instanceof Error ? err.message : 'ошибка',
+      tone: 'error'
+    })
+  } finally {
+    saving.value = false
+  }
+}
+
+async function sendNow(f: FlyerApi) {
+  sendingId.value = f.id
+  try {
+    const res = await fetch(`/api/flyers/${f.id}/send`, { method: 'POST' })
+    const data = await res.json().catch(() => ({})) as {
+      ok?: boolean
+      allOk?: boolean
+      dryRun?: boolean
+      error?: string
+      results?: Record<string, { ok?: boolean, error?: string }>
+    }
+    const parts = Object.entries(data.results || {})
+      .map(([k, v]) => `${channelMeta[k as Channel]?.label || k}: ${v.ok ? 'ok' : (v.error || 'fail')}`)
+    if (!res.ok || !data.ok) {
+      toast.add({
+        title: 'Не ушло',
+        description: parts.join(' · ') || data.error || `HTTP ${res.status}`,
+        tone: 'error'
+      })
+    } else {
+      toast.add({
+        title: data.dryRun ? 'Dry-run ok' : (data.allOk ? 'Флаер ушёл' : 'Ушло частично'),
+        description: parts.join(' · '),
+        tone: data.allOk ? 'success' : 'warning'
+      })
+    }
+    await loadFlyers()
+  } catch (err) {
+    toast.add({
+      title: 'Сеть / API',
+      description: err instanceof Error ? err.message : 'ошибка',
+      tone: 'error'
+    })
+  } finally {
+    sendingId.value = null
+  }
+}
+
+async function cancel(f: FlyerApi) {
+  try {
+    const res = await fetch(`/api/flyers/${f.id}`, { method: 'DELETE' })
+    const data = await res.json().catch(() => ({})) as { ok?: boolean, error?: string }
+    if (!res.ok || !data.ok) {
+      toast.add({ title: 'Не отменилось', description: data.error || `HTTP ${res.status}`, tone: 'error' })
+      return
+    }
+    toast.add({ title: 'Отменён', description: f.title, tone: 'neutral' })
+    await loadFlyers()
+  } catch (err) {
+    toast.add({
+      title: 'Сеть / API',
+      description: err instanceof Error ? err.message : 'ошибка',
+      tone: 'error'
+    })
+  }
+}
+
+watch(createOpen, (v) => {
+  if (v) detail.value = null
+})
+
+onMounted(() => {
+  loadFlyers()
+  window.addEventListener('keydown', onKeydown)
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>
@@ -81,85 +278,203 @@ function publish() {
     <template #actions>
       <button
         type="button"
+        class="btn btn-ghost btn-sm"
+        :disabled="loading"
+        @click="loadFlyers"
+      >
+        Обновить
+      </button>
+      <button
+        type="button"
         class="btn btn-primary btn-sm"
-        @click="open = true"
+        @click="createOpen = true"
       >
         <Upload class="size-3.5" />
         Загрузить
       </button>
     </template>
 
-    <div class="desk-page-enter flex flex-col gap-5 p-4 sm:p-6">
+    <div class="desk-page-enter mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 sm:p-6">
+      <p
+        v-if="dryRunEnv"
+        class="rounded-xl bg-warning/15 px-3 py-2 text-xs font-medium text-warning ring-1 ring-warning/40"
+      >
+        FLYER_DRY_RUN — в чаты флаеры не уходят, только статус/окна (dry).
+      </p>
       <p class="max-w-2xl text-sm leading-relaxed text-[var(--desk-muted)]">
-        Рабочие собрания, семинары, юбилеи — загружаешь картинку и шлёшь в общие чаты рассылки М52.
+        Картинка и/или текст + дата. Автоза после утра за 7 / 3 дня и в день события.
+        Клик по строке — подробности и принудительная отправка.
       </p>
 
-      <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-        <article
-          v-for="flyer in flyers"
-          :key="flyer.id"
-          class="flyer-card overflow-hidden rounded-2xl border border-[var(--desk-line)] bg-[var(--desk-surface)]"
-        >
-          <div
-            class="flyer-preview relative aspect-3/4 overflow-hidden"
-            :class="previewClass[flyer.preview]"
+      <p
+        v-if="loading && !flyers.length"
+        class="text-sm text-[var(--desk-muted)]"
+      >
+        Загружаю…
+      </p>
+      <p
+        v-else-if="!flyers.length"
+        class="text-sm text-[var(--desk-muted)]"
+      >
+        Пока пусто — загрузи первый флаер.
+      </p>
+
+      <div
+        v-else
+        class="desk-surface overflow-hidden rounded-2xl"
+      >
+        <div class="hidden border-b border-[var(--desk-line)] px-4 py-2 text-[11px] uppercase tracking-[0.12em] text-[var(--desk-muted)] sm:grid sm:grid-cols-[7rem_1fr_6.5rem_5.5rem_7rem_4.5rem] sm:gap-3">
+          <span>Дата</span>
+          <span>Название</span>
+          <span>Тип</span>
+          <span>Статус</span>
+          <span>Окна</span>
+          <span>Каналы</span>
+        </div>
+        <ul class="divide-y divide-[var(--desk-line)]">
+          <li
+            v-for="flyer in flyers"
+            :key="flyer.id"
           >
-            <div class="absolute inset-0 grid place-items-center p-6 text-center">
-              <div>
-                <component
-                  :is="previewIcon[flyer.preview]"
-                  class="mx-auto mb-3 size-10 text-moss-400/90"
-                />
-                <p class="text-sm font-medium leading-snug text-[var(--desk-ink)]/95">
-                  {{ flyer.title }}
-                </p>
+            <button
+              type="button"
+              class="flyer-row w-full px-4 py-3 text-left transition-colors hover:bg-[var(--desk-hover)]"
+              @click="openDetail(flyer)"
+            >
+              <div class="grid gap-1 sm:grid-cols-[7rem_1fr_6.5rem_5.5rem_7rem_4.5rem] sm:items-center sm:gap-3">
+                <span class="text-sm font-medium tabular-nums">
+                  {{ formatDate(flyer.eventDate) }}
+                </span>
+                <span class="min-w-0">
+                  <span class="block truncate text-sm font-semibold">
+                    {{ flyer.title }}
+                  </span>
+                  <span
+                    v-if="flyer.place"
+                    class="mt-0.5 block truncate text-xs text-[var(--desk-muted)] sm:hidden"
+                  >
+                    {{ flyer.place }}
+                  </span>
+                </span>
+                <span class="text-xs text-[var(--desk-muted)] sm:text-sm">
+                  {{ eventTypeLabel[flyer.type as EventType] || flyer.type }}
+                </span>
+                <span class="text-xs sm:text-sm">
+                  {{ statusLabel[flyer.status] || flyer.status }}
+                </span>
+                <span class="font-mono text-[11px] text-[var(--desk-muted)]">
+                  {{ windowsShort(flyer) }}
+                </span>
+                <span class="text-[11px] font-medium text-[var(--desk-muted)]">
+                  {{ flyer.channels.map(c => channelShort[c] || c).join(' ') }}
+                </span>
               </div>
-            </div>
-            <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-3">
-              <span class="badge flyer-badge">
-                {{ statusLabel[flyer.status] }}
-              </span>
-            </div>
-          </div>
-          <div class="flex flex-col gap-1.5 p-4">
-            <p class="text-[11px] font-semibold uppercase tracking-[0.12em] text-moss-400">
-              {{ eventTypeLabel[flyer.type] }}
-            </p>
-            <h3 class="text-sm font-semibold leading-snug">
-              {{ flyer.title }}
-            </h3>
-            <p class="text-xs text-[var(--desk-muted)]">
-              {{ flyer.date }} · {{ flyer.place }}
-            </p>
-            <div class="flex flex-wrap gap-1 pt-1">
-              <span
-                v-for="c in flyer.channels"
-                :key="c"
-                class="badge"
-              >
-                {{ channelMeta[c].label }}
-              </span>
-            </div>
-            <div class="flex gap-2 pt-2">
-              <button
-                type="button"
-                class="btn btn-primary btn-sm"
-                :disabled="flyer.status === 'sent'"
-                @click="toast.add({ title: 'В чаты местности (мок)', description: flyer.title, tone: 'info' })"
-              >
-                <Send class="size-3.5" />
-                В рассылку
-              </button>
-            </div>
-          </div>
-        </article>
+            </button>
+          </li>
+        </ul>
       </div>
     </div>
 
+    <!-- Детали -->
     <div
-      v-if="open"
+      v-if="detail"
+      class="desk-overlay fixed inset-0 z-50 flex items-end justify-center sm:items-center sm:p-6"
+      @click.self="closeDetail"
+    >
+      <aside class="flex max-h-[92vh] w-full max-w-lg flex-col overflow-hidden rounded-t-2xl border border-[var(--desk-line)] bg-[var(--desk-surface)] sm:rounded-2xl">
+        <div class="flex items-center justify-between border-b border-[var(--desk-line)] px-4 py-3.5">
+          <h3 class="font-display font-semibold">
+            {{ detail.title }}
+          </h3>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            @click="closeDetail"
+          >
+            <X class="size-4" />
+          </button>
+        </div>
+
+        <div class="flex-1 overflow-auto">
+          <div class="flyer-preview relative aspect-3/4 max-h-[50vh] overflow-hidden bg-[var(--desk-elevated)]">
+            <img
+              v-if="detail.imageUrl"
+              :src="detail.imageUrl"
+              :alt="detail.title"
+              class="size-full object-contain"
+            >
+            <div
+              v-else
+              class="absolute inset-0 grid place-items-center p-6 text-center text-sm text-[var(--desk-muted)]"
+            >
+              Без картинки · только текст
+            </div>
+            <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-3">
+              <span class="badge flyer-badge">
+                {{ statusLabel[detail.status] || detail.status }}
+              </span>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-2 p-4">
+            <p class="text-[11px] font-semibold uppercase tracking-[0.12em] text-moss-400">
+              {{ eventTypeLabel[detail.type as EventType] || detail.type }}
+            </p>
+            <p class="text-sm text-[var(--desk-muted)]">
+              {{ formatDate(detail.eventDate) }}
+              <span v-if="detail.place"> · {{ detail.place }}</span>
+            </p>
+            <p
+              v-if="detail.caption"
+              class="whitespace-pre-wrap text-sm leading-relaxed"
+            >
+              {{ detail.caption }}
+            </p>
+            <p class="text-[11px] text-[var(--desk-muted)]">
+              D−7: {{ windowBadge(detail, 'd7') }} ·
+              D−3: {{ windowBadge(detail, 'd3') }} ·
+              D−0: {{ windowBadge(detail, 'd0') }}
+            </p>
+            <div class="flex flex-wrap gap-1 pt-1">
+              <span
+                v-for="c in detail.channels"
+                :key="c"
+                class="badge"
+              >
+                {{ channelMeta[c]?.label || c }}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap justify-end gap-2 border-t border-[var(--desk-line)] p-4">
+          <button
+            v-if="detail.status === 'scheduled'"
+            type="button"
+            class="btn btn-ghost btn-sm"
+            @click="cancel(detail)"
+          >
+            <Trash2 class="size-3.5" />
+            Отменить
+          </button>
+          <button
+            type="button"
+            class="btn btn-primary btn-sm"
+            :disabled="detail.status === 'cancelled' || sendingId === detail.id"
+            @click="sendNow(detail)"
+          >
+            <Send class="size-3.5" />
+            {{ sendingId === detail.id ? 'Шлю…' : 'Отправить сейчас' }}
+          </button>
+        </div>
+      </aside>
+    </div>
+
+    <!-- Новый флаер -->
+    <div
+      v-if="createOpen"
       class="desk-overlay fixed inset-0 z-50 flex justify-end"
-      @click.self="open = false"
+      @click.self="createOpen = false"
     >
       <aside class="flex h-full w-full max-w-md flex-col border-l border-[var(--desk-line)] bg-[var(--desk-surface)]">
         <div class="flex items-center justify-between border-b border-[var(--desk-line)] px-4 py-3.5">
@@ -169,7 +484,7 @@ function publish() {
           <button
             type="button"
             class="btn btn-ghost btn-sm"
-            @click="open = false"
+            @click="createOpen = false"
           >
             <X class="size-4" />
           </button>
@@ -177,11 +492,11 @@ function publish() {
 
         <div class="flex flex-1 flex-col gap-4 overflow-auto p-4">
           <label class="field">
-            <span class="field-label">Файл *</span>
+            <span class="field-label">Файл (если есть)</span>
             <input
               class="input"
               type="file"
-              accept="image/png,image/jpeg,image/webp"
+              accept="image/png,image/jpeg,image/webp,image/gif"
               @change="onFile"
             >
             <span
@@ -217,11 +532,11 @@ function publish() {
 
           <div class="grid grid-cols-2 gap-3">
             <label class="field">
-              <span class="field-label">Дата и время</span>
+              <span class="field-label">Дата мероприятия *</span>
               <input
-                v-model="form.date"
+                v-model="form.eventDate"
                 class="input"
-                placeholder="11 окт, 15:00"
+                type="date"
               >
             </label>
             <label class="field">
@@ -235,17 +550,17 @@ function publish() {
           </div>
 
           <label class="field">
-            <span class="field-label">Подпись</span>
+            <span class="field-label">Текст (если есть)</span>
             <textarea
               v-model="form.caption"
               class="textarea"
               rows="3"
-              placeholder="Текст вместе с флаером"
+              placeholder="Подпись к флаеру / анонс без картинки"
             />
           </label>
 
           <div class="field">
-            <span class="field-label">Каналы рассылки</span>
+            <span class="field-label">Каналы *</span>
             <div class="flex flex-col gap-2">
               <label
                 v-for="c in allChannels"
@@ -268,17 +583,18 @@ function publish() {
           <button
             type="button"
             class="btn btn-outline"
-            @click="toast.add({ title: 'Черновик сохранён', tone: 'neutral' })"
+            @click="createOpen = false"
           >
-            Черновик
+            Отмена
           </button>
           <button
             type="button"
             class="btn btn-primary"
+            :disabled="saving || !canSave"
             @click="publish"
           >
-            <Send class="size-4" />
-            В рассылку
+            <Upload class="size-4" />
+            {{ saving ? 'Сохраняю…' : 'В очередь' }}
           </button>
         </div>
       </aside>

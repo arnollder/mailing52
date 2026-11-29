@@ -280,33 +280,9 @@ body,
   color: var(--color-moss-600);
 }
 
-.flyer-card {
-  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
-}
-
-.flyer-card:hover {
-  border-color: color-mix(in oklab, var(--color-moss-500) 40%, transparent);
-  box-shadow: 0 8px 28px -12px var(--desk-glow-strong);
-}
-
-.flyer-card .flyer-preview {
-  transition: transform 200ms ease-out;
-}
-
-.flyer-card:hover .flyer-preview {
-  transform: scale(1.025);
-}
-
-.flyer-preview-meeting {
-  background: linear-gradient(165deg, #14532d 0%, #052e16 55%, #0a0f0c 100%);
-}
-
-.flyer-preview-seminar {
-  background: linear-gradient(165deg, #166534 0%, #0a1f14 55%, #070907 100%);
-}
-
-.flyer-preview-anniversary {
-  background: linear-gradient(165deg, #15803d 0%, #14532d 45%, #0a0f0c 100%);
+.flyer-row:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-moss-500) 55%, transparent);
+  outline-offset: -2px;
 }
 
 .flyer-badge {
@@ -336,14 +312,8 @@ body,
 
 @media (prefers-reduced-motion: reduce) {
   .desk-page-enter,
-  .flyer-card,
-  .flyer-card .flyer-preview,
   .theme-toggle-knob {
     animation: none !important;
     transition: none !important;
-  }
-
-  .flyer-card:hover .flyer-preview {
-    transform: none !important;
   }
 }

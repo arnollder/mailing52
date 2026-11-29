@@ -380,7 +380,7 @@ function armSendConfirm(s, timeoutMs = ACK_WAIT_MS) {
   }
 }
 
-export async function sendWaText(text, jid = process.env.WA_GROUP_JID) {
+async function sendWaPayload(content, jid = process.env.WA_GROUP_JID) {
   if (skipConnect()) {
     return { ok: false, error: 'WA skip — локально не шлём; прод держит свою сессию' }
   }
@@ -405,7 +405,7 @@ export async function sendWaText(text, jid = process.env.WA_GROUP_JID) {
     const confirm = armSendConfirm(s)
     let sent
     try {
-      sent = await s.sendMessage(jid, { text })
+      sent = await s.sendMessage(jid, content)
     } catch (err) {
       confirm.dispose()
       throw err
@@ -439,4 +439,16 @@ export async function sendWaText(text, jid = process.env.WA_GROUP_JID) {
       error: err instanceof Error ? err.message : String(err)
     }
   }
+}
+
+export async function sendWaText(text, jid = process.env.WA_GROUP_JID) {
+  return sendWaPayload({ text }, jid)
+}
+
+/** @param {Buffer|Uint8Array} image @param {string} [caption] */
+export async function sendWaImage(image, caption = '', jid = process.env.WA_GROUP_JID) {
+  const content = caption
+    ? { image, caption }
+    : { image }
+  return sendWaPayload(content, jid)
 }
