@@ -30,7 +30,8 @@ import {
   listFlyers,
   processFlyerWindows,
   resolveFlyerImagePath,
-  sendFlyerById
+  sendFlyerById,
+  updateFlyer
 } from './flyers.mjs'
 import { parseMultipart } from './multipart.mjs'
 import { ensureWa, getWaGroupInfo, getWaQr, getWaStatus, sendWaImage, sendWaText } from './wa.mjs'
@@ -668,6 +669,29 @@ const server = createServer(async (req, res) => {
       const flyer = getFlyer(id)
       if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
       return json(res, 200, { ok: true, flyer })
+    }
+    if (req.method === 'PUT' || req.method === 'PATCH') {
+      if (!requireApiKey(req, res, url)) return
+      try {
+        const { fields, file } = await parseMultipart(req)
+        const flyer = updateFlyer(id, {
+          title: fields.title,
+          eventDate: fields.eventDate,
+          caption: fields.caption,
+          place: fields.place,
+          type: fields.type,
+          channels: fields.channels !== undefined ? parseChannelsField(fields.channels) : undefined,
+          file
+        })
+        if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
+        return json(res, 200, { ok: true, flyer })
+      } catch (err) {
+        const status = err?.status || 400
+        return json(res, status, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'flyer update error'
+        })
+      }
     }
     if (req.method === 'DELETE') {
       if (!requireApiKey(req, res, url)) return

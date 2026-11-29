@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { Send, Trash2, Upload, X } from 'lucide-vue-next'
+import { Pencil, Send, Trash2, Upload, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { useToast } from '@/composables/useToast'
 import { channelMeta, eventTypeLabel, type Channel, type EventType } from '@/data/mock'
@@ -26,6 +26,8 @@ type FlyerApi = {
 
 const toast = useToast()
 const createOpen = ref(false)
+const editingId = ref<string | null>(null)
+const editingHasImage = ref(false)
 const detail = ref<FlyerApi | null>(null)
 const loading = ref(false)
 const saving = ref(false)
@@ -58,8 +60,12 @@ const channelShort: Record<Channel, string> = {
   whatsapp: 'WA'
 }
 
+const formTitle = computed(() => (editingId.value ? 'Редактировать флаер' : 'Новый флаер'))
+
 const canSave = computed(() => {
-  const hasMedia = Boolean(files.value) || form.caption.trim().length > 0
+  const hasMedia = Boolean(files.value)
+    || form.caption.trim().length > 0
+    || (Boolean(editingId.value) && editingHasImage.value)
   return Boolean(form.title.trim() && form.eventDate && form.channels.length && hasMedia)
 })
 
@@ -111,6 +117,8 @@ function toggleChannel(c: Channel) {
 
 function resetForm() {
   files.value = null
+  editingId.value = null
+  editingHasImage.value = false
   form.title = ''
   form.eventDate = ''
   form.place = ''
@@ -127,13 +135,38 @@ function closeDetail() {
   detail.value = null
 }
 
+function closeEditor() {
+  createOpen.value = false
+  resetForm()
+}
+
+function openCreate() {
+  resetForm()
+  detail.value = null
+  createOpen.value = true
+}
+
+function openEdit(f: FlyerApi) {
+  editingId.value = f.id
+  editingHasImage.value = Boolean(f.hasImage || f.imageUrl)
+  files.value = null
+  form.title = f.title || ''
+  form.type = (typeKeys.includes(f.type as EventType) ? f.type : 'other') as EventType
+  form.eventDate = f.eventDate || ''
+  form.place = f.place || ''
+  form.caption = f.caption || ''
+  form.channels = (f.channels?.length ? [...f.channels] : ['telegram', 'max', 'whatsapp']) as Channel[]
+  detail.value = null
+  createOpen.value = true
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.key !== 'Escape') return
   if (detail.value) {
     closeDetail()
     return
   }
-  if (createOpen.value) createOpen.value = false
+  if (createOpen.value) closeEditor()
 }
 
 async function loadFlyers() {
@@ -182,15 +215,22 @@ async function publish() {
     fd.append('channels', JSON.stringify(form.channels))
     if (files.value) fd.append('file', files.value)
 
-    const res = await fetch('/api/flyers', { method: 'POST', body: fd })
+    const isEdit = Boolean(editingId.value)
+    const res = await fetch(isEdit ? `/api/flyers/${editingId.value}` : '/api/flyers', {
+      method: isEdit ? 'PUT' : 'POST',
+      body: fd
+    })
     const data = await res.json().catch(() => ({})) as { ok?: boolean, flyer?: FlyerApi, error?: string }
     if (!res.ok || !data.ok) {
       toast.add({ title: 'Не сохранилось', description: data.error || `HTTP ${res.status}`, tone: 'error' })
       return
     }
-    toast.add({ title: 'Флаер в очереди', description: data.flyer?.title, tone: 'success' })
-    createOpen.value = false
-    resetForm()
+    toast.add({
+      title: isEdit ? 'Флаер обновлён' : 'Флаер в очереди',
+      description: data.flyer?.title,
+      tone: 'success'
+    })
+    closeEditor()
     await loadFlyers()
   } catch (err) {
     toast.add({
@@ -262,6 +302,7 @@ async function cancel(f: FlyerApi) {
 
 watch(createOpen, (v) => {
   if (v) detail.value = null
+  else if (!saving.value) resetForm()
 })
 
 onMounted(() => {
@@ -287,7 +328,7 @@ onUnmounted(() => {
       <button
         type="button"
         class="btn btn-primary btn-sm"
-        @click="createOpen = true"
+        @click="openCreate"
       >
         <Upload class="size-3.5" />
         Загрузить
@@ -396,20 +437,20 @@ onUnmounted(() => {
         </div>
 
         <div class="flex-1 overflow-auto">
-          <div class="flyer-preview relative aspect-3/4 max-h-[50vh] overflow-hidden bg-[var(--desk-elevated)]">
+          <div class="flyer-preview relative flex aspect-3/4 max-h-[50vh] items-center justify-center overflow-hidden bg-[var(--desk-elevated)]">
             <img
               v-if="detail.imageUrl"
               :src="detail.imageUrl"
               :alt="detail.title"
-              class="size-full object-contain"
+              class="max-h-full max-w-full object-contain"
             >
             <div
               v-else
-              class="absolute inset-0 grid place-items-center p-6 text-center text-sm text-[var(--desk-muted)]"
+              class="p-6 text-center text-sm text-[var(--desk-muted)]"
             >
               Без картинки · только текст
             </div>
-            <div class="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-3">
+            <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-3">
               <span class="badge flyer-badge">
                 {{ statusLabel[detail.status] || detail.status }}
               </span>
@@ -458,6 +499,15 @@ onUnmounted(() => {
             Отменить
           </button>
           <button
+            v-if="detail.status !== 'cancelled'"
+            type="button"
+            class="btn btn-outline btn-sm"
+            @click="openEdit(detail)"
+          >
+            <Pencil class="size-3.5" />
+            Редактировать
+          </button>
+          <button
             type="button"
             class="btn btn-primary btn-sm"
             :disabled="detail.status === 'cancelled' || sendingId === detail.id"
@@ -470,21 +520,21 @@ onUnmounted(() => {
       </aside>
     </div>
 
-    <!-- Новый флаер -->
+    <!-- Новый / редактирование -->
     <div
       v-if="createOpen"
       class="desk-overlay fixed inset-0 z-50 flex justify-end"
-      @click.self="createOpen = false"
+      @click.self="closeEditor"
     >
       <aside class="flex h-full w-full max-w-md flex-col border-l border-[var(--desk-line)] bg-[var(--desk-surface)]">
         <div class="flex items-center justify-between border-b border-[var(--desk-line)] px-4 py-3.5">
           <h3 class="font-display font-semibold">
-            Новый флаер
+            {{ formTitle }}
           </h3>
           <button
             type="button"
             class="btn btn-ghost btn-sm"
-            @click="createOpen = false"
+            @click="closeEditor"
           >
             <X class="size-4" />
           </button>
@@ -492,7 +542,7 @@ onUnmounted(() => {
 
         <div class="flex flex-1 flex-col gap-4 overflow-auto p-4">
           <label class="field">
-            <span class="field-label">Файл (если есть)</span>
+            <span class="field-label">{{ editingId ? 'Новый файл (необязательно)' : 'Файл (если есть)' }}</span>
             <input
               class="input"
               type="file"
@@ -503,6 +553,10 @@ onUnmounted(() => {
               v-if="files"
               class="text-xs text-[var(--desk-muted)]"
             >{{ files.name }}</span>
+            <span
+              v-else-if="editingId && editingHasImage"
+              class="text-xs text-[var(--desk-muted)]"
+            >Текущая картинка останется, если не выбрать новую</span>
           </label>
 
           <label class="field">
@@ -583,7 +637,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="btn btn-outline"
-            @click="createOpen = false"
+            @click="closeEditor"
           >
             Отмена
           </button>
@@ -593,8 +647,15 @@ onUnmounted(() => {
             :disabled="saving || !canSave"
             @click="publish"
           >
-            <Upload class="size-4" />
-            {{ saving ? 'Сохраняю…' : 'В очередь' }}
+            <Upload
+              v-if="!editingId"
+              class="size-4"
+            />
+            <Pencil
+              v-else
+              class="size-4"
+            />
+            {{ saving ? 'Сохраняю…' : (editingId ? 'Сохранить' : 'В очередь') }}
           </button>
         </div>
       </aside>

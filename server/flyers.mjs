@@ -211,6 +211,83 @@ function mimeExt(mime) {
   return ''
 }
 
+/**
+ * @param {string} id
+ * @param {{
+ *   title?: string,
+ *   eventDate?: string,
+ *   caption?: string,
+ *   place?: string,
+ *   type?: string,
+ *   channels?: string[],
+ *   file?: { buffer: Buffer, filename: string, mime: string } | null
+ * }} input
+ */
+export function updateFlyer(id, input) {
+  const list = loadList()
+  const i = list.findIndex(f => f.id === id)
+  if (i < 0) return null
+  const prev = list[i]
+
+  const title = input.title !== undefined ? input.title : prev.title
+  const eventDate = input.eventDate !== undefined ? input.eventDate : prev.eventDate
+  const caption = input.caption !== undefined ? input.caption : prev.caption
+  const channels = input.channels !== undefined ? input.channels : prev.channels
+  const hasNewFile = Boolean(input.file?.buffer?.length)
+  const hasFile = hasNewFile || Boolean(prev.imagePath)
+
+  const err = validatePayload({
+    title,
+    eventDate,
+    caption,
+    channels,
+    hasFile
+  })
+  if (err) throw Object.assign(new Error(err), { status: 400 })
+
+  if (hasNewFile) {
+    const mime = input.file.mime || ''
+    const okExt = /\.(jpe?g|png|webp|gif)$/i.test(input.file.filename || '')
+    const okMime = ALLOWED_MIME.has(mime)
+    if (mime && mime !== 'application/octet-stream' && !okMime) {
+      throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
+    }
+    if (!okMime && !okExt) {
+      throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
+    }
+  }
+
+  let imagePath = prev.imagePath || null
+  if (hasNewFile) {
+    const dir = join(FLYERS_FILES, id)
+    mkdirSync(dir, { recursive: true })
+    try {
+      if (existsSync(dir)) {
+        for (const name of readdirSync(dir)) unlinkSync(join(dir, name))
+      }
+    } catch { /* ignore */ }
+    const ext = extname(input.file.filename) || mimeExt(input.file.mime) || '.jpg'
+    const name = `flyer${ext}`
+    writeFileSync(join(dir, name), input.file.buffer)
+    imagePath = `data/flyers/${id}/${name}`
+  }
+
+  const next = {
+    ...prev,
+    title: String(title).trim(),
+    type: input.type !== undefined ? (input.type || 'other') : prev.type,
+    eventDate,
+    place: input.place !== undefined ? String(input.place || '').trim() : prev.place,
+    caption: String(caption || '').trim(),
+    channels,
+    imagePath,
+    updatedAt: new Date().toISOString()
+  }
+  list[i] = next
+  saveList(list)
+  return publicFlyer(next)
+}
+
 export function cancelFlyer(id) {
   const list = loadList()
   const i = list.findIndex(f => f.id === id)
