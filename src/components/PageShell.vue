@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { inject } from 'vue'
 import { Menu } from 'lucide-vue-next'
+import InstallAppButton from '@/components/InstallAppButton.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
 
 defineProps<{
@@ -26,6 +27,7 @@ const openSidebar = inject<() => void>('openSidebar', () => {})
         {{ title }}
       </h1>
       <div class="ms-auto flex shrink-0 items-center gap-2">
+        <InstallAppButton />
         <ThemeToggle />
         <slot name="actions" />
       </div>

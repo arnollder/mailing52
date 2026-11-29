@@ -437,16 +437,16 @@ onUnmounted(() => {
         </div>
 
         <div class="flex-1 overflow-auto">
-          <div class="flyer-preview relative flex aspect-3/4 max-h-[50vh] items-center justify-center overflow-hidden bg-[var(--desk-elevated)]">
+          <div class="flyer-preview relative h-[min(50vh,28rem)] w-full overflow-hidden bg-[var(--desk-elevated)]">
             <img
               v-if="detail.imageUrl"
               :src="detail.imageUrl"
               :alt="detail.title"
-              class="max-h-full max-w-full object-contain"
+              class="absolute top-1/2 left-1/2 max-h-full max-w-full -translate-x-1/2 -translate-y-1/2 object-contain object-center"
             >
             <div
               v-else
-              class="p-6 text-center text-sm text-[var(--desk-muted)]"
+              class="absolute inset-0 grid place-items-center p-6 text-center text-sm text-[var(--desk-muted)]"
             >
               Без картинки · только текст
             </div>
