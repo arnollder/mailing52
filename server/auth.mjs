@@ -7,24 +7,30 @@ import { randomBytes } from 'node:crypto'
 /** @typedef {{ token: string, role: 'member'|'operator', orgType: 'group'|'committee', orgId: string, label: string }} AuthPrincipal */
 
 /** Канонический каталог орг-ций (токены подставляются из env). */
+/** Группы locality 45 (na-russia) + online с аннн.рф. */
 export const ORG_CATALOG = [
   { orgType: 'committee', orgId: 'digital', label: 'Digital', role: 'operator' },
   { orgType: 'group', orgId: 'antey', label: 'Антей', role: 'member' },
+  { orgType: 'group', orgId: 'belyi-den', label: 'Белый день', role: 'member' },
+  { orgType: 'group', orgId: 'vozrozhdenie-gorodets', label: 'Возрождение (Городец)', role: 'member' },
   { orgType: 'group', orgId: 'vybor', label: 'Выбор', role: 'member' },
-  { orgType: 'group', orgId: 'segodnya', label: 'Сегодня', role: 'member' },
-  { orgType: 'group', orgId: 'segodnya-nochyu', label: 'Сегодня Ночью', role: 'member' },
-  { orgType: 'group', orgId: 'yuzhnaya', label: 'Южная', role: 'member' },
+  { orgType: 'group', orgId: 'dvenashka', label: 'Двенашка', role: 'member' },
   { orgType: 'group', orgId: 'iskra-arzamas', label: 'Искра (Арзамас)', role: 'member' },
   { orgType: 'group', orgId: 'istok', label: 'Исток', role: 'member' },
+  { orgType: 'group', orgId: 'istok-midnight', label: 'Исток Midnight', role: 'member' },
   { orgType: 'group', orgId: 'kanatka-bor', label: 'Канатка (Бор)', role: 'member' },
   { orgType: 'group', orgId: 'kuba', label: 'Куба', role: 'member' },
   { orgType: 'group', orgId: 'meteor', label: 'Метеор', role: 'member' },
   { orgType: 'group', orgId: 'nadezhda-kstovo', label: 'Надежда (Кстово)', role: 'member' },
-  { orgType: 'group', orgId: 'nachalo-murom', label: 'Начало (Муром)', role: 'member' },
-  { orgType: 'group', orgId: 'parus-vyksa', label: 'Парус (Выкса)', role: 'member' },
-  { orgType: 'group', orgId: 'dvenashka', label: 'Двенашка', role: 'member' },
-  { orgType: 'group', orgId: 'old-school', label: 'Old School', role: 'member' },
+  { orgType: 'group', orgId: 'na-beregu-zavolzhe', label: 'NA Берегу (Заволжье)', role: 'member' },
   { orgType: 'group', orgId: 'novaia', label: 'Новая', role: 'member' },
+  { orgType: 'group', orgId: 'old-school', label: 'Old School', role: 'member' },
+  { orgType: 'group', orgId: 'segodnya', label: 'Сегодня', role: 'member' },
+  { orgType: 'group', orgId: 'segodnya-nochyu', label: 'Сегодня Ночью', role: 'member' },
+  { orgType: 'group', orgId: 'feniks-dzerzhinsk', label: 'Феникс (Дзержинск)', role: 'member' },
+  { orgType: 'group', orgId: 'chistye-sarov', label: 'Чистые (Саров)', role: 'member' },
+  { orgType: 'group', orgId: 'yuzhnaya', label: 'Южная', role: 'member' },
+  // online (аннн.рф), в locality API их нет
   { orgType: 'group', orgId: 'utro-online', label: 'Утро Online', role: 'member' },
   { orgType: 'group', orgId: 'vecher-online', label: 'Вечер Online', role: 'member' }
 ]
