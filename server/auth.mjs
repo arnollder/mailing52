@@ -7,9 +7,17 @@ import { randomBytes } from 'node:crypto'
 /** @typedef {{ token: string, role: 'member'|'operator', orgType: 'group'|'committee', orgId: string, label: string }} AuthPrincipal */
 
 /** Канонический каталог орг-ций (токены подставляются из env). */
-/** Группы locality 45 (na-russia) + online с аннн.рф. */
+/**
+ * Комитеты + группы locality 45 (na-russia) + online с аннн.рф.
+ * Digital/КИТ = служака рассылки (operator); остальные комитеты = member.
+ */
 export const ORG_CATALOG = [
-  { orgType: 'committee', orgId: 'digital', label: 'Digital', role: 'operator' },
+  { orgType: 'committee', orgId: 'digital', label: 'Digital (КИТ)', role: 'operator' },
+  { orgType: 'committee', orgId: 'mko', label: 'МКО', role: 'member' },
+  { orgType: 'committee', orgId: 'litkom', label: 'Литком М52', role: 'member' },
+  { orgType: 'committee', orgId: 'pso', label: 'ПСО', role: 'member' },
+  { orgType: 'committee', orgId: 'rs', label: 'РС', role: 'member' },
+  { orgType: 'committee', orgId: 'bu', label: 'БУ', role: 'member' },
   { orgType: 'group', orgId: 'antey', label: 'Антей', role: 'member' },
   { orgType: 'group', orgId: 'belyi-den', label: 'Белый день', role: 'member' },
   { orgType: 'group', orgId: 'vozrozhdenie-gorodets', label: 'Возрождение (Городец)', role: 'member' },
