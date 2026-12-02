@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { apiFetch } from '@/composables/useAuth'
 import { CalendarDays, Megaphone, Radio, Upload } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { statusClass, statusLabel, useChannels } from '@/composables/useChannels'
@@ -34,7 +35,7 @@ const channelTotal = computed(() => channels.value.length || 3)
 
 onMounted(async () => {
   try {
-    const res = await fetch('/api/flyers')
+    const res = await apiFetch('/api/flyers')
     const data = await res.json().catch(() => ({})) as { ok?: boolean, flyers?: FlyerBrief[] }
     if (res.ok && data.ok) liveFlyers.value = data.flyers || []
   } catch { /* ignore */ }

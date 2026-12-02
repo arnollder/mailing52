@@ -31,3 +31,8 @@ logs
 .wa-auth/
 .wa-auth-local/
 auth_info_baileys/
+
+data/tokens-share.txt
+data/push-subscriptions.json
+data/urgent-proposals.json
+data/cron-*.lock

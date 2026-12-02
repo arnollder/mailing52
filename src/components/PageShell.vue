@@ -1,14 +1,24 @@
 <script setup lang="ts">
 import { inject } from 'vue'
-import { Menu } from 'lucide-vue-next'
+import { useRouter } from 'vue-router'
+import { LogOut, Menu } from 'lucide-vue-next'
 import InstallAppButton from '@/components/InstallAppButton.vue'
+import PushToggle from '@/components/PushToggle.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
+import { useAuth } from '@/composables/useAuth'
 
 defineProps<{
   title: string
 }>()
 
 const openSidebar = inject<() => void>('openSidebar', () => {})
+const router = useRouter()
+const { me, logout } = useAuth()
+
+function onLogout() {
+  logout()
+  router.replace('/login')
+}
 </script>
 
 <template>
@@ -27,8 +37,22 @@ const openSidebar = inject<() => void>('openSidebar', () => {})
         {{ title }}
       </h1>
       <div class="ms-auto flex shrink-0 items-center gap-2">
+        <span
+          v-if="me"
+          class="hidden max-w-[8rem] truncate text-xs text-[var(--desk-muted)] sm:inline"
+          :title="me.label"
+        >{{ me.label }}</span>
         <InstallAppButton />
+        <PushToggle />
         <ThemeToggle />
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          aria-label="Выйти"
+          @click="onLogout"
+        >
+          <LogOut class="size-3.5" />
+        </button>
         <slot name="actions" />
       </div>
     </header>

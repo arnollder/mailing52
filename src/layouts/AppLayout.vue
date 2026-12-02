@@ -9,23 +9,30 @@ import {
   Radio,
   X
 } from 'lucide-vue-next'
+import { useAuth } from '@/composables/useAuth'
 import { useChannels } from '@/composables/useChannels'
 
 const route = useRoute()
 const open = ref(false)
+const { isOperator, me } = useAuth()
 const { channels, onlineCount } = useChannels()
 
 provide('openSidebar', () => {
   open.value = true
 })
 
-const items = [
-  { label: 'Обзор', to: '/', icon: House },
-  { label: 'Расписание', to: '/schedule', icon: CalendarDays },
-  { label: 'Флаеры', to: '/flyers', icon: Image },
-  { label: 'Срочное', to: '/urgent', icon: Megaphone },
-  { label: 'Каналы', to: '/channels', icon: Radio }
+const allItems = [
+  { label: 'Обзор', to: '/', icon: House, roles: ['member', 'operator'] as const },
+  { label: 'Расписание', to: '/schedule', icon: CalendarDays, roles: ['operator'] as const },
+  { label: 'Флаеры', to: '/flyers', icon: Image, roles: ['member', 'operator'] as const },
+  { label: 'Срочное', to: '/urgent', icon: Megaphone, roles: ['member', 'operator'] as const },
+  { label: 'Каналы', to: '/channels', icon: Radio, roles: ['operator'] as const }
 ]
+
+const items = computed(() => {
+  const role = me.value?.role || 'member'
+  return allItems.filter(i => (i.roles as readonly string[]).includes(role))
+})
 
 const channelTotal = computed(() => channels.value.length || 3)
 
@@ -97,10 +104,10 @@ function close() {
       <div class="space-y-3 border-t border-[var(--desk-line)] px-3 py-3.5">
         <div class="rounded-xl bg-moss-500/10 px-3 py-2.5 ring-1 ring-moss-400/20">
           <p class="mb-1 text-[10px] uppercase tracking-[0.14em] text-moss-400/80">
-            Каналы
+            {{ me?.label || '—' }}
           </p>
           <p class="text-[12px] text-[var(--desk-muted)]">
-            {{ onlineCount }} из {{ channelTotal }} каналов · по 1 чату
+            {{ isOperator ? `${onlineCount} из ${channelTotal} каналов` : 'участник · предложения на модерацию' }}
           </p>
         </div>
         <RouterLink
@@ -109,7 +116,7 @@ function close() {
           @click="close"
         >
           <Megaphone class="size-3.5" />
-          Срочное сообщение
+          {{ isOperator ? 'Срочное сообщение' : 'Предложить срочное' }}
         </RouterLink>
       </div>
     </aside>

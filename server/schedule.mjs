@@ -3,8 +3,8 @@
  * Данные: na-russia.org (+ online-группы с аннн.рф).
  * Ссылки в посте: https://аннн.рф/groups/{slug}
  */
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
-import { resolve, dirname } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync, readdirSync } from 'node:fs'
+import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildMeditation } from './meditation.mjs'
 import { renderScheduleTexts } from './render.mjs'
@@ -587,10 +587,41 @@ export async function sendScheduleDigest(opts) {
   return sendMorningPack(opts)
 }
 
+/** Локальный pnpm api не должен дублировать утро на прод-каналы (как WA_SKIP_CONNECT). */
+function scheduleCronAllowed() {
+  if (process.env.SCHEDULE_CRON_DISABLE === '1') return false
+  if (process.env.SCHEDULE_CRON_ALLOW === '1') return true
+  if (process.env.NODE_ENV === 'production' || process.env.WA_PROFILE === 'prod') return true
+  return false
+}
+
+/** Атомарный лок на день (один хост / общий data/). */
+function claimCronDay(ymd) {
+  mkdirSync(CACHE_DIR, { recursive: true })
+  const lockPath = join(CACHE_DIR, `cron-${ymd}.lock`)
+  try {
+    writeFileSync(lockPath, `${process.pid} ${new Date().toISOString()}\n`, { flag: 'wx' })
+    return true
+  } catch {
+    return false
+  }
+}
+
+function cleanupOldCronLocks(keepYmd) {
+  try {
+    if (!existsSync(CACHE_DIR)) return
+    for (const name of readdirSync(CACHE_DIR)) {
+      const m = /^cron-(\d{4}-\d{2}-\d{2})\.lock$/.exec(name)
+      if (!m || m[1] === keepYmd) continue
+      try { unlinkSync(join(CACHE_DIR, name)) } catch { /* ignore */ }
+    }
+  } catch { /* ignore */ }
+}
+
 /** Крон 06:00 Europe/Moscow, раз в сутки. */
 export function startScheduleCron(run) {
-  if (process.env.SCHEDULE_CRON_DISABLE === '1') {
-    console.log('[schedule] cron disabled')
+  if (!scheduleCronAllowed()) {
+    console.log('[schedule] cron disabled (local profile — set SCHEDULE_CRON_ALLOW=1 to enable)')
     return
   }
   const hour = Number(process.env.SCHEDULE_CRON_HOUR || 6)
@@ -601,7 +632,13 @@ export function startScheduleCron(run) {
     const now = moscowNow()
     if (now.hour !== hour || now.minute !== minute) return
     if (lastFiredYmd === now.ymd) return
+    if (!claimCronDay(now.ymd)) {
+      lastFiredYmd = now.ymd
+      console.log('[schedule] cron skip — day already claimed')
+      return
+    }
     lastFiredYmd = now.ymd
+    cleanupOldCronLocks(now.ymd)
     Promise.resolve()
       .then(() => run('cron'))
       .catch((err) => {

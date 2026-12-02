@@ -41,7 +41,7 @@ if [[ -f .env ]]; then
   echo "==> Merge .env → прод (remote keys не затираем пустым локалом)"
   # Локальные флаги/пути не тащим на прод — иначе Baileys не поднимется или возьмёт не тот auth
   tmp_env="$(mktemp)"
-  grep -vE '^(WA_SKIP_CONNECT|WA_ALLOW_CONNECT|WA_PROFILE|WA_AUTH_DIR|WA_AUTH_DIR_LOCAL|WA_DEVICE_NAME)=' ./.env > "$tmp_env" || true
+  grep -vE '^(WA_SKIP_CONNECT|WA_ALLOW_CONNECT|WA_PROFILE|WA_AUTH_DIR|WA_AUTH_DIR_LOCAL|WA_DEVICE_NAME|SCHEDULE_CRON_DISABLE|SCHEDULE_CRON_ALLOW)=' ./.env > "$tmp_env" || true
   rsync -az -e "ssh ${SSH_OPTS[*]}" "$tmp_env" "$HOST:/tmp/mailing52.env.fromlocal"
   rm -f "$tmp_env"
   ssh "${SSH_OPTS[@]}" "$HOST" \

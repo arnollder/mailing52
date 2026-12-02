@@ -38,7 +38,14 @@ def main() -> int:
         remote[k] = v
     remote["WA_PROFILE"] = "prod"
     remote["WA_AUTH_DIR"] = ".wa-auth"
-    for k in ("WA_SKIP_CONNECT", "WA_ALLOW_CONNECT", "WA_AUTH_DIR_LOCAL", "WA_DEVICE_NAME"):
+    for k in (
+        "WA_SKIP_CONNECT",
+        "WA_ALLOW_CONNECT",
+        "WA_AUTH_DIR_LOCAL",
+        "WA_DEVICE_NAME",
+        "SCHEDULE_CRON_DISABLE",
+        "SCHEDULE_CRON_ALLOW",
+    ):
         remote.pop(k, None)
     Path(remote_path).write_text(
         "\n".join(f"{k}={v}" for k, v in remote.items()) + "\n",

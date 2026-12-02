@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { Pencil, Send, Trash2, Upload, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { useToast } from '@/composables/useToast'
+import { apiFetch, useAuth } from '@/composables/useAuth'
 import { channelMeta, eventTypeLabel, type Channel, type EventType } from '@/data/mock'
 
 type FlyerApi = {
@@ -13,7 +14,9 @@ type FlyerApi = {
   place?: string
   caption?: string
   channels: Channel[]
-  status: 'scheduled' | 'sent' | 'cancelled' | string
+  status: 'pending' | 'approved' | 'rejected' | 'scheduled' | 'sent' | 'cancelled' | string
+  orgId?: string
+  orgLabel?: string
   hasImage?: boolean
   imageUrl?: string | null
   sentWindows?: {
@@ -25,6 +28,7 @@ type FlyerApi = {
 }
 
 const toast = useToast()
+const { isOperator, authedImageUrl } = useAuth()
 const createOpen = ref(false)
 const editingId = ref<string | null>(null)
 const editingHasImage = ref(false)
@@ -49,6 +53,9 @@ const allChannels: Channel[] = ['telegram', 'max', 'whatsapp']
 const typeKeys = Object.keys(eventTypeLabel) as EventType[]
 
 const statusLabel: Record<string, string> = {
+  pending: 'на модерации',
+  approved: 'одобрен',
+  rejected: 'отклонён',
   scheduled: 'в очереди',
   sent: 'отправлен',
   cancelled: 'отменён'
@@ -172,7 +179,7 @@ function onKeydown(e: KeyboardEvent) {
 async function loadFlyers() {
   loading.value = true
   try {
-    const res = await fetch('/api/flyers')
+    const res = await apiFetch('/api/flyers')
     const data = await res.json().catch(() => ({})) as {
       ok?: boolean
       flyers?: FlyerApi[]
@@ -216,7 +223,7 @@ async function publish() {
     if (files.value) fd.append('file', files.value)
 
     const isEdit = Boolean(editingId.value)
-    const res = await fetch(isEdit ? `/api/flyers/${editingId.value}` : '/api/flyers', {
+    const res = await apiFetch(isEdit ? `/api/flyers/${editingId.value}` : '/api/flyers', {
       method: isEdit ? 'PUT' : 'POST',
       body: fd
     })
@@ -226,7 +233,9 @@ async function publish() {
       return
     }
     toast.add({
-      title: isEdit ? 'Флаер обновлён' : 'Флаер в очереди',
+      title: isEdit
+        ? 'Флаер обновлён'
+        : (data.flyer?.status === 'pending' ? 'Отправлено на модерацию' : 'Флаер в очереди'),
       description: data.flyer?.title,
       tone: 'success'
     })
@@ -246,7 +255,7 @@ async function publish() {
 async function sendNow(f: FlyerApi) {
   sendingId.value = f.id
   try {
-    const res = await fetch(`/api/flyers/${f.id}/send`, { method: 'POST' })
+    const res = await apiFetch(`/api/flyers/${f.id}/send`, { method: 'POST' })
     const data = await res.json().catch(() => ({})) as {
       ok?: boolean
       allOk?: boolean
@@ -281,9 +290,36 @@ async function sendNow(f: FlyerApi) {
   }
 }
 
+async function moderate(f: FlyerApi, action: 'approve' | 'reject') {
+  try {
+    const res = await apiFetch(`/api/flyers/${f.id}/${action}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({})
+    })
+    const data = await res.json().catch(() => ({})) as { ok?: boolean, error?: string }
+    if (!res.ok || !data.ok) {
+      toast.add({ title: 'Модерация не прошла', description: data.error || `HTTP ${res.status}`, tone: 'error' })
+      return
+    }
+    toast.add({
+      title: action === 'approve' ? 'Одобрено' : 'Отклонено',
+      description: f.title,
+      tone: action === 'approve' ? 'success' : 'neutral'
+    })
+    await loadFlyers()
+  } catch (err) {
+    toast.add({
+      title: 'Сеть / API',
+      description: err instanceof Error ? err.message : 'ошибка',
+      tone: 'error'
+    })
+  }
+}
+
 async function cancel(f: FlyerApi) {
   try {
-    const res = await fetch(`/api/flyers/${f.id}`, { method: 'DELETE' })
+    const res = await apiFetch(`/api/flyers/${f.id}`, { method: 'DELETE' })
     const data = await res.json().catch(() => ({})) as { ok?: boolean, error?: string }
     if (!res.ok || !data.ok) {
       toast.add({ title: 'Не отменилось', description: data.error || `HTTP ${res.status}`, tone: 'error' })
@@ -440,7 +476,7 @@ onUnmounted(() => {
           <div class="flyer-preview relative h-[min(50vh,28rem)] w-full overflow-hidden bg-[var(--desk-elevated)]">
             <img
               v-if="detail.imageUrl"
-              :src="detail.imageUrl"
+              :src="authedImageUrl(detail.imageUrl) || detail.imageUrl"
               :alt="detail.title"
               class="absolute top-1/2 left-1/2 max-h-full max-w-full -translate-x-1/2 -translate-y-1/2 object-contain object-center"
             >
@@ -490,7 +526,7 @@ onUnmounted(() => {
 
         <div class="flex flex-wrap justify-end gap-2 border-t border-[var(--desk-line)] p-4">
           <button
-            v-if="detail.status === 'scheduled'"
+            v-if="detail.status === 'scheduled' || detail.status === 'pending'"
             type="button"
             class="btn btn-ghost btn-sm"
             @click="cancel(detail)"
@@ -499,7 +535,7 @@ onUnmounted(() => {
             Отменить
           </button>
           <button
-            v-if="detail.status !== 'cancelled'"
+            v-if="detail.status === 'pending' || detail.status === 'scheduled'"
             type="button"
             class="btn btn-outline btn-sm"
             @click="openEdit(detail)"
@@ -507,10 +543,27 @@ onUnmounted(() => {
             <Pencil class="size-3.5" />
             Редактировать
           </button>
+          <template v-if="isOperator && detail.status === 'pending'">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              @click="moderate(detail, 'reject')"
+            >
+              Отклонить
+            </button>
+            <button
+              type="button"
+              class="btn btn-primary btn-sm"
+              @click="moderate(detail, 'approve')"
+            >
+              Одобрить
+            </button>
+          </template>
           <button
+            v-if="isOperator"
             type="button"
             class="btn btn-primary btn-sm"
-            :disabled="detail.status === 'cancelled' || sendingId === detail.id"
+            :disabled="detail.status === 'cancelled' || detail.status === 'pending' || detail.status === 'rejected' || sendingId === detail.id"
             @click="sendNow(detail)"
           >
             <Send class="size-3.5" />

@@ -1,4 +1,5 @@
 import { computed, onMounted, onUnmounted, ref, type Ref } from 'vue'
+import { apiFetch, useAuth } from '@/composables/useAuth'
 
 export type ChannelId = 'telegram' | 'max' | 'whatsapp'
 export type ChannelStatus = 'connected' | 'pending' | 'offline'
@@ -37,7 +38,13 @@ async function fetchChannels() {
   loading.value = true
   inflight = (async () => {
     try {
-      const res = await fetch('/api/channels')
+      const { isOperator } = useAuth()
+      if (!isOperator.value) {
+        channels.value = []
+        error.value = null
+        return
+      }
+      const res = await apiFetch('/api/channels')
       const data = await res.json().catch(() => ({})) as {
         ok?: boolean
         error?: string

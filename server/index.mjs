@@ -1,10 +1,7 @@
 #!/usr/bin/env node
 /**
- * Минимальный API рассылки. Токены только из env / .env
- * POST /api/urgent  { text, channels: ["max", "whatsapp", ...] }
- * GET  /api/health
- * Auth: пока считаем, что доступ уже есть (requireApiKey = always ok).
- * Позже — сессия/basic auth; ключ в UI служащим не светим.
+ * API рассылки. Вход по токену группы/комитета (см. server/auth.mjs).
+ * Токены мессенджеров только в .env на сервере.
  */
 import { createServer } from 'node:http'
 import { readFileSync, existsSync } from 'node:fs'
@@ -12,6 +9,12 @@ import { resolve, dirname, extname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import QRCode from 'qrcode'
 import { loadEnv } from './load-env.mjs'
+import {
+  authRegistrySize,
+  publicPrincipal,
+  requireAuth,
+  requireRole
+} from './auth.mjs'
 import {
   buildDigest,
   getScheduleStatus,
@@ -28,11 +31,28 @@ import {
   getFlyer,
   getFlyerRaw,
   listFlyers,
+  moderateFlyer,
   processFlyerWindows,
   resolveFlyerImagePath,
   sendFlyerById,
   updateFlyer
 } from './flyers.mjs'
+import {
+  createUrgentProposal,
+  listUrgentProposals,
+  moderateUrgent,
+  updateUrgentProposal
+} from './urgent.mjs'
+import {
+  getVapidPublicKey,
+  isWebPushConfigured,
+  notifyFlyerStatus,
+  notifyNewFlyerProposal,
+  notifyNewUrgentProposal,
+  notifyUrgentStatus,
+  removePushSubscription,
+  upsertPushSubscription
+} from './push.mjs'
 import { parseMultipart } from './multipart.mjs'
 import { ensureWa, getWaGroupInfo, getWaQr, getWaStatus, sendWaImage, sendWaText } from './wa.mjs'
 
@@ -72,9 +92,16 @@ function readBody(req) {
   })
 }
 
-/** Заглушка: аутентификация ещё не включена, проход всегда открыт. */
-function requireApiKey(_req, _res, _url) {
-  return true
+function requireApiKey(req, res, _url) {
+  return Boolean(requireAuth(req, res, json))
+}
+
+function requireOperator(req, res) {
+  return requireRole(req, res, json, 'operator')
+}
+
+function requireAny(req, res) {
+  return requireAuth(req, res, json)
 }
 
 async function sendMax(text, { format } = {}) {
@@ -317,6 +344,8 @@ const server = createServer(async (req, res) => {
     const wa = getWaStatus()
     return json(res, 200, {
       ok: true,
+      authConfigured: authRegistrySize() > 0,
+      pushConfigured: isWebPushConfigured(),
       max: Boolean(process.env.MAX_BOT_TOKEN && process.env.MAX_CHAT_ID),
       telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID),
       whatsapp: {
@@ -328,8 +357,67 @@ const server = createServer(async (req, res) => {
     })
   }
 
-  // Публичные статусы каналов (без токенов и без путей auth)
+  if (req.method === 'GET' && url.pathname === '/api/me') {
+    const principal = requireAny(req, res)
+    if (!principal) return
+    return json(res, 200, {
+      ok: true,
+      me: publicPrincipal(principal),
+      pushConfigured: isWebPushConfigured()
+    })
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/push/vapid-public-key') {
+    const principal = requireAny(req, res)
+    if (!principal) return
+    const key = getVapidPublicKey()
+    if (!key) return json(res, 503, { ok: false, error: 'VAPID не настроен' })
+    return json(res, 200, { ok: true, publicKey: key })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/push/subscribe') {
+    const principal = requireAny(req, res)
+    if (!principal) return
+    try {
+      const raw = await readBody(req)
+      const body = raw ? JSON.parse(raw) : {}
+      const sub = body.subscription || body
+      upsertPushSubscription({
+        endpoint: sub.endpoint,
+        keys: sub.keys,
+        orgId: principal.orgId,
+        role: principal.role,
+        label: principal.label
+      })
+      return json(res, 200, { ok: true })
+    } catch (err) {
+      return json(res, err?.status || 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'subscribe error'
+      })
+    }
+  }
+
+  if (req.method === 'DELETE' && url.pathname === '/api/push/subscribe') {
+    const principal = requireAny(req, res)
+    if (!principal) return
+    try {
+      const raw = await readBody(req)
+      const body = raw ? JSON.parse(raw) : {}
+      const endpoint = body.endpoint || body.subscription?.endpoint
+      removePushSubscription(endpoint)
+      return json(res, 200, { ok: true })
+    } catch (err) {
+      return json(res, 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'unsubscribe error'
+      })
+    }
+  }
+
+  // Каналы — только служака (Digital)
   if (req.method === 'GET' && url.pathname === '/api/channels') {
+    if (!requireOperator(req, res)) return
     try {
       const wa = getWaStatus()
       const waGroup = await getWaGroupInfo()
@@ -434,14 +522,14 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/wa/status') {
-    if (!requireApiKey(req, res, url)) return
+    if (!requireOperator(req, res)) return
     const { authDir: _authDir, ...safe } = getWaStatus()
     return json(res, 200, { ok: true, ...safe })
   }
 
   // QR локально (png data-URL), без сторонних сервисов.
   if (req.method === 'GET' && url.pathname === '/api/wa/qr') {
-    if (!requireApiKey(req, res, url)) return
+    if (!requireOperator(req, res)) return
     const qr = getWaQr()
     const st = getWaStatus()
     if (st.open) {
@@ -475,8 +563,22 @@ const server = createServer(async (req, res) => {
     return res.end(html)
   }
 
+  // Список предложений срочных
+  if (req.method === 'GET' && url.pathname === '/api/urgent') {
+    const principal = requireAny(req, res)
+    if (!principal) return
+    return json(res, 200, {
+      ok: true,
+      items: listUrgentProposals({
+        orgId: principal.orgId,
+        role: principal.role
+      })
+    })
+  }
+
   if (req.method === 'POST' && url.pathname === '/api/urgent') {
-    if (!requireApiKey(req, res, url)) return
+    const principal = requireAny(req, res)
+    if (!principal) return
     try {
       const raw = await readBody(req)
       const body = raw ? JSON.parse(raw) : {}
@@ -492,11 +594,36 @@ const server = createServer(async (req, res) => {
         return json(res, 400, { ok: false, error: 'Не выбран канал' })
       }
 
+      // Member — только предложение; operator может сразу слать (sendNow=true)
+      const sendNow = principal.role === 'operator' && body.sendNow !== false && body.propose !== true
+      if (!sendNow) {
+        const item = createUrgentProposal({
+          text,
+          channels,
+          orgId: principal.orgId,
+          orgLabel: principal.label,
+          createdByRole: principal.role,
+          status: 'pending'
+        })
+        notifyNewUrgentProposal(item).catch(() => {})
+        return json(res, 201, { ok: true, item, pending: true })
+      }
+
       const results = await dispatchChannels(text, channels)
       const anyOk = Object.values(results).some(r => r && r.ok)
       const allOk = channels.every(c => results[c]?.ok)
+      const item = createUrgentProposal({
+        text,
+        channels,
+        orgId: principal.orgId,
+        orgLabel: principal.label,
+        createdByRole: principal.role,
+        status: allOk ? 'sent' : (anyOk ? 'sent' : 'rejected')
+      })
+      updateUrgentProposal(item.id, { sendResults: results, status: anyOk ? 'sent' : 'rejected' })
 
       return json(res, anyOk ? 200 : 502, {
+        itemId: item.id,
         ok: anyOk,
         allOk,
         results
@@ -509,8 +636,50 @@ const server = createServer(async (req, res) => {
     }
   }
 
+  const urgentModMatch = url.pathname.match(/^\/api\/urgent\/([^/]+)\/(approve|reject)$/)
+  if (req.method === 'POST' && urgentModMatch) {
+    const principal = requireOperator(req, res)
+    if (!principal) return
+    const id = urgentModMatch[1]
+    const action = urgentModMatch[2]
+    try {
+      const raw = await readBody(req)
+      const body = raw ? JSON.parse(raw) : {}
+      let item = moderateUrgent(id, {
+        action,
+        note: body.note || '',
+        text: body.text,
+        channels: Array.isArray(body.channels)
+          ? body.channels.filter(c => ALLOWED_CHANNELS.has(c))
+          : undefined,
+        by: principal.label
+      })
+      if (!item) return json(res, 404, { ok: false, error: 'не найден' })
+
+      if (action === 'approve') {
+        const results = await dispatchChannels(item.text, item.channels)
+        const anyOk = Object.values(results).some(r => r && r.ok)
+        item = updateUrgentProposal(id, {
+          sendResults: results,
+          status: anyOk ? 'sent' : 'rejected'
+        })
+        notifyUrgentStatus(item, anyOk ? 'отправлено' : 'ошибка отправки').catch(() => {})
+        return json(res, anyOk ? 200 : 502, { ok: anyOk, item, results })
+      }
+
+      notifyUrgentStatus(item, 'отклонено').catch(() => {})
+      return json(res, 200, { ok: true, item })
+    } catch (err) {
+      return json(res, err?.status || 500, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'urgent moderate error'
+      })
+    }
+  }
+
   // Превью: медитация + расписание на сегодня (без отправки)
   if (req.method === 'GET' && url.pathname === '/api/schedule/preview') {
+    if (!requireOperator(req, res)) return
     try {
       const weekdayParam = url.searchParams.get('weekday')
       const weekday = weekdayParam ? Number(weekdayParam) : moscowNow().weekday
@@ -561,12 +730,13 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/schedule/status') {
+    if (!requireOperator(req, res)) return
     return json(res, 200, { ok: true, status: getScheduleStatus(), moscow: moscowNow() })
   }
 
   // Принудительная отправка morning pack (медитация + расписание)
   if (req.method === 'POST' && url.pathname === '/api/schedule/send') {
-    if (!requireApiKey(req, res, url)) return
+    if (!requireOperator(req, res)) return
     try {
       const raw = await readBody(req)
       const body = raw ? JSON.parse(raw) : {}
@@ -595,16 +765,25 @@ const server = createServer(async (req, res) => {
 
   // ——— Флаеры ———
   if (req.method === 'GET' && url.pathname === '/api/flyers') {
+    const principal = requireAny(req, res)
+    if (!principal) return
     return json(res, 200, {
       ok: true,
-      flyers: listFlyers(),
-      dryRunEnv: flyerDryRunEnabled()
+      flyers: listFlyers({ orgId: principal.orgId, role: principal.role }),
+      dryRunEnv: flyerDryRunEnabled(),
+      me: publicPrincipal(principal)
     })
   }
 
   const flyerImageMatch = url.pathname.match(/^\/api\/flyers\/([^/]+)\/image$/)
   if (req.method === 'GET' && flyerImageMatch) {
+    const principal = requireAny(req, res)
+    if (!principal) return
     const flyer = getFlyerRaw(flyerImageMatch[1])
+    if (!flyer) return json(res, 404, { ok: false, error: 'нет картинки' })
+    if (principal.role === 'member' && flyer.orgId && flyer.orgId !== principal.orgId) {
+      return json(res, 403, { ok: false, error: 'чужой флаер' })
+    }
     const path = resolveFlyerImagePath(flyer)
     if (!path || !existsSync(path)) {
       return json(res, 404, { ok: false, error: 'нет картинки' })
@@ -621,7 +800,8 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/flyers') {
-    if (!requireApiKey(req, res, url)) return
+    const principal = requireAny(req, res)
+    if (!principal) return
     try {
       const { fields, file } = await parseMultipart(req)
       const flyer = createFlyer({
@@ -631,8 +811,14 @@ const server = createServer(async (req, res) => {
         place: fields.place || '',
         type: fields.type || 'other',
         channels: parseChannelsField(fields.channels),
-        file
+        file,
+        orgId: principal.orgId,
+        orgLabel: principal.label,
+        createdByRole: principal.role
       })
+      if (flyer.status === 'pending') {
+        notifyNewFlyerProposal(flyer).catch(() => {})
+      }
       return json(res, 201, { ok: true, flyer })
     } catch (err) {
       const status = err?.status || 400
@@ -643,9 +829,35 @@ const server = createServer(async (req, res) => {
     }
   }
 
+  const flyerModMatch = url.pathname.match(/^\/api\/flyers\/([^/]+)\/(approve|reject)$/)
+  if (req.method === 'POST' && flyerModMatch) {
+    const principal = requireOperator(req, res)
+    if (!principal) return
+    try {
+      const raw = await readBody(req)
+      const body = raw ? JSON.parse(raw) : {}
+      const flyer = moderateFlyer(flyerModMatch[1], {
+        action: flyerModMatch[2],
+        note: body.note || '',
+        by: principal.label
+      })
+      if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
+      notifyFlyerStatus(
+        flyer,
+        flyerModMatch[2] === 'approve' ? 'одобрен' : 'отклонён'
+      ).catch(() => {})
+      return json(res, 200, { ok: true, flyer })
+    } catch (err) {
+      return json(res, err?.status || 500, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'flyer moderate error'
+      })
+    }
+  }
+
   const flyerSendMatch = url.pathname.match(/^\/api\/flyers\/([^/]+)\/send$/)
   if (req.method === 'POST' && flyerSendMatch) {
-    if (!requireApiKey(req, res, url)) return
+    if (!requireOperator(req, res)) return
     try {
       const out = await sendFlyerById(
         flyerSendMatch[1],
@@ -653,6 +865,9 @@ const server = createServer(async (req, res) => {
         dispatchFlyerMessage,
         { dryRun: flyerDryRunEnabled() }
       )
+      if (out.flyer) {
+        notifyFlyerStatus(out.flyer, out.ok ? 'отправлен' : 'ошибка отправки').catch(() => {})
+      }
       return json(res, out.ok ? 200 : 502, out)
     } catch (err) {
       return json(res, err?.status || 500, {
@@ -666,12 +881,28 @@ const server = createServer(async (req, res) => {
   if (flyerIdMatch) {
     const id = flyerIdMatch[1]
     if (req.method === 'GET') {
+      const principal = requireAny(req, res)
+      if (!principal) return
       const flyer = getFlyer(id)
       if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
+      if (principal.role === 'member' && flyer.orgId && flyer.orgId !== principal.orgId) {
+        return json(res, 403, { ok: false, error: 'чужой флаер' })
+      }
       return json(res, 200, { ok: true, flyer })
     }
     if (req.method === 'PUT' || req.method === 'PATCH') {
-      if (!requireApiKey(req, res, url)) return
+      const principal = requireAny(req, res)
+      if (!principal) return
+      const existing = getFlyerRaw(id)
+      if (!existing) return json(res, 404, { ok: false, error: 'не найден' })
+      if (principal.role === 'member') {
+        if (existing.orgId !== principal.orgId) {
+          return json(res, 403, { ok: false, error: 'чужой флаер' })
+        }
+        if (existing.status !== 'pending') {
+          return json(res, 403, { ok: false, error: 'можно править только pending' })
+        }
+      }
       try {
         const { fields, file } = await parseMultipart(req)
         const flyer = updateFlyer(id, {
@@ -694,8 +925,19 @@ const server = createServer(async (req, res) => {
       }
     }
     if (req.method === 'DELETE') {
-      if (!requireApiKey(req, res, url)) return
+      const principal = requireAny(req, res)
+      if (!principal) return
+      const existing = getFlyerRaw(id)
+      if (!existing) return json(res, 404, { ok: false, error: 'не найден' })
+      if (principal.role === 'member') {
+        if (existing.orgId !== principal.orgId || existing.status !== 'pending') {
+          return json(res, 403, { ok: false, error: 'нельзя отменить' })
+        }
+      }
       if (url.searchParams.get('hard') === '1') {
+        if (principal.role !== 'operator') {
+          return json(res, 403, { ok: false, error: 'hard delete только Digital' })
+        }
         const ok = deleteFlyer(id)
         return json(res, ok ? 200 : 404, { ok })
       }

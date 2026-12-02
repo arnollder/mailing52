@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { Megaphone, RefreshCw } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { useToast } from '@/composables/useToast'
+import { apiFetch } from '@/composables/useAuth'
 import { channelMeta, type Channel } from '@/data/mock'
 
 const toast = useToast()
@@ -83,7 +84,7 @@ async function loadPreview() {
   error.value = ''
   warning.value = ''
   try {
-    const res = await fetch('/api/schedule/preview')
+    const res = await apiFetch('/api/schedule/preview')
     const data = await res.json().catch(() => ({})) as {
       ok?: boolean
       text?: string
@@ -117,7 +118,7 @@ async function loadPreview() {
 
 async function loadStatus() {
   try {
-    const res = await fetch('/api/schedule/status')
+    const res = await apiFetch('/api/schedule/status')
     const data = await res.json().catch(() => ({})) as { ok?: boolean, status?: typeof status.value }
     if (res.ok && data.ok) status.value = data.status || null
   } catch { /* ignore */ }
@@ -130,7 +131,7 @@ async function sendNow() {
   }
   sending.value = true
   try {
-    const res = await fetch('/api/schedule/send', {
+    const res = await apiFetch('/api/schedule/send', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channels: channels.value, trigger: 'manual' })

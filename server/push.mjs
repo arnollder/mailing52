@@ -1,0 +1,169 @@
+/**
+ * Web Push (VAPID) — паттерн как litcom52, без FCM.
+ */
+import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { resolve, dirname } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const require = createRequire(import.meta.url)
+const webpush = require('web-push')
+
+const __dirname = dirname(fileURLToPath(import.meta.url))
+const ROOT = resolve(__dirname, '..')
+const DATA = resolve(ROOT, 'data')
+const SUBS_JSON = resolve(DATA, 'push-subscriptions.json')
+
+let configured = false
+
+function readVapid() {
+  const publicKey = String(process.env.VAPID_PUBLIC_KEY || '').trim()
+  const privateKey = String(process.env.VAPID_PRIVATE_KEY || '').trim()
+  const subject = String(process.env.VAPID_SUBJECT || 'mailto:digital@arnolder.ru').trim()
+  if (!publicKey || !privateKey) return null
+  return { publicKey, privateKey, subject }
+}
+
+export function isWebPushConfigured() {
+  return Boolean(readVapid())
+}
+
+export function getVapidPublicKey() {
+  return readVapid()?.publicKey || ''
+}
+
+function ensureVapid() {
+  if (configured) return readVapid()
+  const cfg = readVapid()
+  if (!cfg) return null
+  webpush.setVapidDetails(cfg.subject, cfg.publicKey, cfg.privateKey)
+  configured = true
+  return cfg
+}
+
+function loadSubs() {
+  try {
+    if (!existsSync(SUBS_JSON)) return []
+    const raw = JSON.parse(readFileSync(SUBS_JSON, 'utf8'))
+    return Array.isArray(raw) ? raw : []
+  } catch {
+    return []
+  }
+}
+
+function saveSubs(list) {
+  mkdirSync(DATA, { recursive: true })
+  writeFileSync(SUBS_JSON, JSON.stringify(list, null, 2), 'utf8')
+}
+
+/**
+ * @param {{ endpoint: string, keys?: { p256dh?: string, auth?: string }, orgId: string, role: string, label?: string }} sub
+ */
+export function upsertPushSubscription(sub) {
+  const endpoint = String(sub.endpoint || '').trim()
+  if (!endpoint || !sub.keys?.p256dh || !sub.keys?.auth) {
+    throw Object.assign(new Error('некорректная подписка'), { status: 400 })
+  }
+  const list = loadSubs()
+  const next = {
+    endpoint,
+    keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth },
+    orgId: sub.orgId,
+    role: sub.role,
+    label: sub.label || '',
+    updatedAt: new Date().toISOString()
+  }
+  const i = list.findIndex(r => r.endpoint === endpoint)
+  if (i >= 0) list[i] = { ...list[i], ...next }
+  else list.push(next)
+  saveSubs(list)
+  return next
+}
+
+export function removePushSubscription(endpoint) {
+  const list = loadSubs()
+  const next = list.filter(r => r.endpoint !== endpoint)
+  saveSubs(next)
+  return list.length !== next.length
+}
+
+function listByRole(role) {
+  return loadSubs().filter(r => r.role === role)
+}
+
+function listByOrg(orgId) {
+  return loadSubs().filter(r => r.orgId === orgId)
+}
+
+async function sendTo(subs, payload) {
+  if (!ensureVapid()) {
+    console.warn('[push] VAPID not configured — skip')
+    return { sent: 0, failed: 0, skipped: true }
+  }
+  if (!subs.length) return { sent: 0, failed: 0, skipped: false }
+  const body = JSON.stringify(payload)
+  let sent = 0
+  let failed = 0
+  for (const row of subs) {
+    try {
+      await webpush.sendNotification(
+        { endpoint: row.endpoint, keys: row.keys },
+        body,
+        { TTL: 60 * 60 }
+      )
+      sent += 1
+    } catch (err) {
+      failed += 1
+      const status = err?.statusCode || err?.status
+      console.warn('[push] fail', row.endpoint?.slice(0, 40), status, err?.message || err)
+      if (status === 404 || status === 410) removePushSubscription(row.endpoint)
+    }
+  }
+  return { sent, failed, skipped: false }
+}
+
+export async function notifyOperators(payload) {
+  return sendTo(listByRole('operator'), payload)
+}
+
+export async function notifyOrg(orgId, payload) {
+  return sendTo(listByOrg(orgId), payload)
+}
+
+export async function notifyNewFlyerProposal(flyer) {
+  return notifyOperators({
+    title: 'Новый флаер',
+    body: `${flyer.orgLabel || flyer.orgId || 'Группа'}: ${flyer.title}`,
+    url: '/flyers',
+    tag: `flyer-${flyer.id}`
+  })
+}
+
+export async function notifyNewUrgentProposal(item) {
+  return notifyOperators({
+    title: 'Срочное предложение',
+    body: `${item.orgLabel || item.orgId || 'Группа'}: ${(item.text || '').slice(0, 80)}`,
+    url: '/urgent',
+    tag: `urgent-${item.id}`
+  })
+}
+
+export async function notifyFlyerStatus(flyer, statusLabel) {
+  if (!flyer.orgId) return { sent: 0 }
+  return notifyOrg(flyer.orgId, {
+    title: `Флаер: ${statusLabel}`,
+    body: flyer.title,
+    url: '/flyers',
+    tag: `flyer-${flyer.id}-status`
+  })
+}
+
+export async function notifyUrgentStatus(item, statusLabel) {
+  if (!item.orgId) return { sent: 0 }
+  return notifyOrg(item.orgId, {
+    title: `Срочное: ${statusLabel}`,
+    body: (item.text || '').slice(0, 100),
+    url: '/urgent',
+    tag: `urgent-${item.id}-status`
+  })
+}

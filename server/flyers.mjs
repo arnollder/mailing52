@@ -42,11 +42,12 @@ function publicFlyer(f) {
   }
 }
 
-export function listFlyers() {
-  return loadList()
+export function listFlyers({ orgId, role } = {}) {
+  let list = loadList()
     .slice()
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-    .map(publicFlyer)
+  if (role === 'member' && orgId) list = list.filter(f => f.orgId === orgId)
+  return list.map(publicFlyer)
 }
 
 export function getFlyer(id) {
@@ -144,7 +145,11 @@ function validatePayload({ title, eventDate, caption, channels, hasFile }) {
  *   place?: string,
  *   type?: string,
  *   channels: string[],
- *   file?: { buffer: Buffer, filename: string, mime: string } | null
+ *   file?: { buffer: Buffer, filename: string, mime: string } | null,
+ *   orgId?: string,
+ *   orgLabel?: string,
+ *   createdByRole?: string,
+ *   status?: string
  * }} input
  */
 export function createFlyer(input) {
@@ -182,6 +187,9 @@ export function createFlyer(input) {
     imagePath = `data/flyers/${id}/${name}`
   }
 
+  const role = input.createdByRole || 'operator'
+  const status = input.status || (role === 'member' ? 'pending' : 'scheduled')
+
   const flyer = {
     id,
     title: input.title.trim(),
@@ -190,7 +198,11 @@ export function createFlyer(input) {
     place: String(input.place || '').trim(),
     caption: String(input.caption || '').trim(),
     channels: input.channels,
-    status: 'scheduled',
+    status,
+    orgId: input.orgId || null,
+    orgLabel: input.orgLabel || null,
+    createdByRole: role,
+    moderation: null,
     imagePath,
     sentWindows: {},
     createdAt: now,
@@ -201,6 +213,35 @@ export function createFlyer(input) {
   list.unshift(flyer)
   saveList(list)
   return publicFlyer(flyer)
+}
+
+/**
+ * @param {string} id
+ * @param {{ action: 'approve'|'reject', note?: string, by: string }} opts
+ */
+export function moderateFlyer(id, opts) {
+  const list = loadList()
+  const i = list.findIndex(f => f.id === id)
+  if (i < 0) return null
+  const prev = list[i]
+  if (prev.status !== 'pending') {
+    throw Object.assign(new Error('уже обработан'), { status: 400 })
+  }
+  const now = new Date().toISOString()
+  const next = {
+    ...prev,
+    status: opts.action === 'approve' ? 'scheduled' : 'rejected',
+    moderation: {
+      by: opts.by,
+      at: now,
+      note: opts.note || '',
+      action: opts.action
+    },
+    updatedAt: now
+  }
+  list[i] = next
+  saveList(list)
+  return publicFlyer(next)
 }
 
 function mimeExt(mime) {
@@ -321,8 +362,11 @@ export async function sendFlyerById(id, window, sendFn, opts = {}) {
   const i = list.findIndex(f => f.id === id)
   if (i < 0) throw Object.assign(new Error('флаер не найден'), { status: 404 })
   const flyer = list[i]
-  if (flyer.status === 'cancelled') {
-    throw Object.assign(new Error('флаер отменён'), { status: 400 })
+  if (flyer.status === 'cancelled' || flyer.status === 'rejected') {
+    throw Object.assign(new Error('флаер отменён или отклонён'), { status: 400 })
+  }
+  if (flyer.status === 'pending') {
+    throw Object.assign(new Error('флаер ещё на модерации'), { status: 400 })
   }
 
   const text = buildFlyerCaption(window, flyer)
