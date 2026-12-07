@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, provide, ref } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   CalendarDays,
   House,
   Image,
+  LogOut,
   Megaphone,
   MessagesSquare,
   Radio,
@@ -14,8 +15,9 @@ import { useAuth } from '@/composables/useAuth'
 import { useChannels } from '@/composables/useChannels'
 
 const route = useRoute()
+const router = useRouter()
 const open = ref(false)
-const { isOperator, isSiteAdmin, me } = useAuth()
+const { isOperator, isSiteAdmin, me, logout } = useAuth()
 const { channels, onlineCount } = useChannels()
 
 provide('openSidebar', () => {
@@ -51,6 +53,12 @@ function isActive(path: string) {
 
 function close() {
   open.value = false
+}
+
+function onLogout() {
+  logout()
+  close()
+  router.replace('/login')
 }
 </script>
 
@@ -136,6 +144,14 @@ function close() {
           <MessagesSquare class="size-3.5" />
           Единый Сайт
         </RouterLink>
+        <button
+          type="button"
+          class="btn btn-outline btn-sm btn-block"
+          @click="onLogout"
+        >
+          <LogOut class="size-3.5" />
+          Выйти
+        </button>
       </div>
     </aside>
 

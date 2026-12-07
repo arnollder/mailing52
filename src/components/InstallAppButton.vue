@@ -31,7 +31,7 @@ const { visible, isIos, tipOpen, install, closeTip } = usePwaInstall()
 
     <div
       v-if="tipOpen"
-      class="absolute top-[calc(100%+0.55rem)] right-0 z-[60] w-[min(18rem,78vw)] rounded-xl border border-[var(--desk-line)] bg-[var(--desk-surface)] p-3 shadow-lg"
+      class="fixed inset-x-3 top-[4.25rem] z-[60] mx-auto w-[min(18rem,calc(100vw-1.5rem))] rounded-xl border border-[var(--desk-line)] bg-[var(--desk-surface)] p-3 shadow-lg sm:absolute sm:inset-x-auto sm:top-[calc(100%+0.55rem)] sm:right-0 sm:mx-0 sm:w-[min(18rem,78vw)]"
       role="dialog"
       aria-label="Как установить приложение"
     >

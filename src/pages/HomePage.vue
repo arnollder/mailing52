@@ -57,10 +57,11 @@ onMounted(async () => {
       </div>
       <RouterLink
         to="/urgent"
-        class="btn btn-danger btn-sm"
+        class="btn btn-danger btn-sm gap-1.5"
+        title="Срочное"
       >
         <Megaphone class="size-3.5" />
-        Срочное
+        <span class="hidden sm:inline">Срочное</span>
       </RouterLink>
     </template>
 

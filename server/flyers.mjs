@@ -279,7 +279,8 @@ function mimeExt(mime) {
  *   place?: string,
  *   type?: string,
  *   channels?: string[],
- *   file?: { buffer: Buffer, filename: string, mime: string } | null
+ *   file?: { buffer: Buffer, filename: string, mime: string } | null,
+ *   resubmitStatus?: 'pending' | 'scheduled' | null
  * }} input
  */
 export function updateFlyer(id, input) {
@@ -327,6 +328,7 @@ export function updateFlyer(id, input) {
     imagePath = `data/flyers/${id}/${name}`
   }
 
+  /** @type {Record<string, unknown>} */
   const next = {
     ...prev,
     title: String(title).trim(),
@@ -338,6 +340,13 @@ export function updateFlyer(id, input) {
     imagePath,
     updatedAt: new Date().toISOString()
   }
+
+  // отклонённый → снова на модерацию / в очередь
+  if (prev.status === 'rejected' && input.resubmitStatus) {
+    next.status = input.resubmitStatus
+    next.moderation = null
+  }
+
   list[i] = next
   saveList(list)
   return publicFlyer(next)

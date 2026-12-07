@@ -929,8 +929,8 @@ const server = createServer(async (req, res) => {
         if (existing.orgId !== principal.orgId) {
           return json(res, 403, { ok: false, error: 'чужой флаер' })
         }
-        if (existing.status !== 'pending') {
-          return json(res, 403, { ok: false, error: 'можно править только pending' })
+        if (existing.status !== 'pending' && existing.status !== 'rejected') {
+          return json(res, 403, { ok: false, error: 'можно править только pending/отклонённые' })
         }
       }
       try {
@@ -942,9 +942,15 @@ const server = createServer(async (req, res) => {
           place: fields.place,
           type: fields.type,
           channels: fields.channels !== undefined ? parseChannelsField(fields.channels) : undefined,
-          file
+          file,
+          resubmitStatus: existing.status === 'rejected'
+            ? (canMail(principal.role) ? 'scheduled' : 'pending')
+            : null
         })
         if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
+        if (flyer.status === 'pending' && existing.status === 'rejected') {
+          notifyNewFlyerProposal(flyer).catch(() => {})
+        }
         return json(res, 200, { ok: true, flyer })
       } catch (err) {
         const status = err?.status || 400

@@ -23,7 +23,7 @@ function onLogout() {
 
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
-    <header class="flex h-14 shrink-0 items-center gap-3 border-b border-[var(--desk-line)] bg-[var(--desk-elevated)]/80 px-4 backdrop-blur-md sm:px-5">
+    <header class="flex h-14 shrink-0 items-center gap-2 border-b border-[var(--desk-line)] bg-[var(--desk-elevated)]/80 px-3 backdrop-blur-md sm:gap-3 sm:px-5">
       <button
         type="button"
         class="btn btn-ghost btn-sm lg:hidden"
@@ -33,25 +33,29 @@ function onLogout() {
         <Menu class="size-4" />
       </button>
       <slot name="leading" />
-      <h1 class="font-display min-w-0 truncate text-lg font-semibold tracking-tight text-[var(--desk-ink)]">
+      <h1 class="font-display min-w-0 flex-1 truncate text-base font-semibold tracking-tight text-[var(--desk-ink)] sm:text-lg">
         {{ title }}
       </h1>
-      <div class="ms-auto flex shrink-0 items-center gap-2">
+      <div class="ms-auto flex shrink-0 items-center gap-1 sm:gap-2">
         <span
           v-if="me"
-          class="hidden max-w-[8rem] truncate text-xs text-[var(--desk-muted)] sm:inline"
+          class="hidden max-w-[8rem] truncate text-xs text-[var(--desk-muted)] md:inline"
           :title="me.label"
         >{{ me.label }}</span>
-        <InstallAppButton />
-        <PushToggle />
+        <div class="hidden sm:contents">
+          <InstallAppButton />
+          <PushToggle />
+        </div>
         <ThemeToggle />
         <button
           type="button"
-          class="btn btn-ghost btn-sm"
+          class="btn btn-ghost btn-sm gap-1.5"
           aria-label="Выйти"
+          title="Выйти"
           @click="onLogout"
         >
           <LogOut class="size-3.5" />
+          <span class="hidden sm:inline text-xs">Выйти</span>
         </button>
         <slot name="actions" />
       </div>

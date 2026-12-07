@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
-import { Pencil, Send, Trash2, Upload, X } from 'lucide-vue-next'
+import { ImagePlus, Pencil, Send, Trash2, Upload, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { useToast } from '@/composables/useToast'
 import { apiFetch, useAuth } from '@/composables/useAuth'
@@ -37,8 +37,10 @@ const loading = ref(false)
 const saving = ref(false)
 const sendingId = ref<string | null>(null)
 const files = ref<File | null>(null)
+const fileInput = ref<HTMLInputElement | null>(null)
 const flyers = ref<FlyerApi[]>([])
 const dryRunEnv = ref(false)
+const MAX_FILE_MB = 10
 
 const form = reactive({
   title: '',
@@ -67,7 +69,17 @@ const channelShort: Record<Channel, string> = {
   whatsapp: 'WA'
 }
 
-const formTitle = computed(() => (editingId.value ? 'Редактировать флаер' : 'Новый флаер'))
+const formTitle = computed(() => {
+  if (!editingId.value) return 'Новый флаер'
+  const cur = flyers.value.find(f => f.id === editingId.value)
+  return cur?.status === 'rejected' ? 'Исправить флаер' : 'Редактировать флаер'
+})
+const saveLabel = computed(() => {
+  if (saving.value) return 'Сохраняю…'
+  if (!editingId.value) return 'В очередь'
+  const cur = flyers.value.find(f => f.id === editingId.value)
+  return cur?.status === 'rejected' ? 'На модерацию' : 'Сохранить'
+})
 
 const canSave = computed(() => {
   const hasMedia = Boolean(files.value)
@@ -113,7 +125,23 @@ function formatDate(ymd: string) {
 
 function onFile(e: Event) {
   const input = e.target as HTMLInputElement
-  files.value = input.files?.[0] ?? null
+  const f = input.files?.[0] ?? null
+  if (f && f.size > MAX_FILE_MB * 1024 * 1024) {
+    toast.add({
+      title: 'Файл слишком большой',
+      description: `Максимум ${MAX_FILE_MB} МБ (jpeg/png/webp/gif)`,
+      tone: 'warning'
+    })
+    input.value = ''
+    files.value = null
+    return
+  }
+  files.value = f
+}
+
+function clearFile() {
+  files.value = null
+  if (fileInput.value) fileInput.value.value = ''
 }
 
 function toggleChannel(c: Channel) {
@@ -229,13 +257,19 @@ async function publish() {
     })
     const data = await res.json().catch(() => ({})) as { ok?: boolean, flyer?: FlyerApi, error?: string }
     if (!res.ok || !data.ok) {
-      toast.add({ title: 'Не сохранилось', description: data.error || `HTTP ${res.status}`, tone: 'error' })
+      const desc = res.status === 413
+        ? `Файл слишком большой (лимит ${MAX_FILE_MB} МБ). Сожми картинку или возьми jpeg/webp.`
+        : (data.error || `HTTP ${res.status}`)
+      toast.add({ title: 'Не сохранилось', description: desc, tone: 'error' })
       return
     }
+    const backToModeration = isEdit && data.flyer?.status === 'pending'
     toast.add({
-      title: isEdit
-        ? 'Флаер обновлён'
-        : (data.flyer?.status === 'pending' ? 'Отправлено на модерацию' : 'Флаер в очереди'),
+      title: backToModeration
+        ? 'Снова на модерацию'
+        : isEdit
+          ? 'Флаер обновлён'
+          : (data.flyer?.status === 'pending' ? 'Отправлено на модерацию' : 'Флаер в очереди'),
       description: data.flyer?.title,
       tone: 'success'
     })
@@ -363,11 +397,11 @@ onUnmounted(() => {
       </button>
       <button
         type="button"
-        class="btn btn-primary btn-sm"
+        class="btn btn-primary btn-sm gap-1.5"
         @click="openCreate"
       >
         <Upload class="size-3.5" />
-        Загрузить
+        <span class="hidden sm:inline">Загрузить</span>
       </button>
     </template>
 
@@ -535,13 +569,13 @@ onUnmounted(() => {
             Отменить
           </button>
           <button
-            v-if="detail.status === 'pending' || detail.status === 'scheduled'"
+            v-if="detail.status === 'pending' || detail.status === 'scheduled' || detail.status === 'rejected'"
             type="button"
             class="btn btn-outline btn-sm"
             @click="openEdit(detail)"
           >
             <Pencil class="size-3.5" />
-            Редактировать
+            {{ detail.status === 'rejected' ? 'Исправить' : 'Редактировать' }}
           </button>
           <template v-if="isOperator && detail.status === 'pending'">
             <button
@@ -562,12 +596,12 @@ onUnmounted(() => {
           <button
             v-if="isOperator"
             type="button"
-            class="btn btn-primary btn-sm"
+            class="btn btn-primary btn-sm gap-1.5"
             :disabled="detail.status === 'cancelled' || detail.status === 'pending' || detail.status === 'rejected' || sendingId === detail.id"
             @click="sendNow(detail)"
           >
-            <Send class="size-3.5" />
-            {{ sendingId === detail.id ? 'Шлю…' : 'Отправить сейчас' }}
+            <Send class="size-3.5 shrink-0" />
+            <span>{{ sendingId === detail.id ? 'Отправка…' : 'Отправить' }}</span>
           </button>
         </div>
       </aside>
@@ -594,23 +628,39 @@ onUnmounted(() => {
         </div>
 
         <div class="flex flex-1 flex-col gap-4 overflow-auto p-4">
-          <label class="field">
+          <div class="field">
             <span class="field-label">{{ editingId ? 'Новый файл (необязательно)' : 'Файл (если есть)' }}</span>
             <input
-              class="input"
+              ref="fileInput"
               type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
+              accept="image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif"
+              class="hidden"
               @change="onFile"
             >
-            <span
-              v-if="files"
-              class="text-xs text-[var(--desk-muted)]"
-            >{{ files.name }}</span>
-            <span
-              v-else-if="editingId && editingHasImage"
-              class="text-xs text-[var(--desk-muted)]"
-            >Текущая картинка останется, если не выбрать новую</span>
-          </label>
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                class="btn btn-outline btn-sm"
+                @click="fileInput?.click()"
+              >
+                <ImagePlus class="size-3.5" />
+                Выбрать файл
+              </button>
+              <button
+                v-if="files"
+                type="button"
+                class="btn btn-ghost btn-sm"
+                @click="clearFile"
+              >
+                Сбросить
+              </button>
+            </div>
+            <p class="mt-1.5 text-xs text-[var(--desk-muted)]">
+              <template v-if="files">{{ files.name }} · {{ (files.size / 1024 / 1024).toFixed(1) }} МБ</template>
+              <template v-else-if="editingId && editingHasImage">Текущая картинка останется, если не выбрать новую</template>
+              <template v-else>Файл не выбран · jpeg/png/webp/gif до {{ MAX_FILE_MB }} МБ</template>
+            </p>
+          </div>
 
           <label class="field">
             <span class="field-label">Название *</span>
@@ -708,7 +758,7 @@ onUnmounted(() => {
               v-else
               class="size-4"
             />
-            {{ saving ? 'Сохраняю…' : (editingId ? 'Сохранить' : 'В очередь') }}
+            {{ saveLabel }}
           </button>
         </div>
       </aside>
