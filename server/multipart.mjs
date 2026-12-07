@@ -1,11 +1,25 @@
 /**
  * Простой multipart/form-data парсер (busboy).
  * Ждём end всех file-stream'ов до resolve.
- * @returns {Promise<{ fields: Record<string, string>, file: { buffer: Buffer, filename: string, mime: string } | null }>}
  */
 import Busboy from 'busboy'
 
+/**
+ * Один файл (как раньше для флаеров).
+ * @returns {Promise<{ fields: Record<string, string>, file: { buffer: Buffer, filename: string, mime: string } | null }>}
+ */
 export function parseMultipart(req, { maxFileBytes = 10 * 1024 * 1024 } = {}) {
+  return parseMultipartFiles(req, { maxFileBytes, maxFiles: 1 }).then(({ fields, files }) => ({
+    fields,
+    file: files[0] || null
+  }))
+}
+
+/**
+ * Несколько файлов.
+ * @returns {Promise<{ fields: Record<string, string>, files: Array<{ buffer: Buffer, filename: string, mime: string }> }>}
+ */
+export function parseMultipartFiles(req, { maxFileBytes = 10 * 1024 * 1024, maxFiles = 8 } = {}) {
   return new Promise((resolve, reject) => {
     const ct = req.headers['content-type'] || ''
     if (!ct.includes('multipart/form-data')) {
@@ -13,8 +27,8 @@ export function parseMultipart(req, { maxFileBytes = 10 * 1024 * 1024 } = {}) {
       return
     }
     const fields = {}
-    /** @type {{ buffer: Buffer, filename: string, mime: string } | null} */
-    let file = null
+    /** @type {Array<{ buffer: Buffer, filename: string, mime: string }>} */
+    const files = []
     let settled = false
     let filesPending = 0
     let finished = false
@@ -28,12 +42,12 @@ export function parseMultipart(req, { maxFileBytes = 10 * 1024 * 1024 } = {}) {
       }
       if (!finished || filesPending > 0) return
       settled = true
-      resolve({ fields, file })
+      resolve({ fields, files })
     }
 
     const bb = Busboy({
       headers: req.headers,
-      limits: { files: 1, fileSize: maxFileBytes }
+      limits: { files: maxFiles, fileSize: maxFileBytes }
     })
 
     bb.on('file', (_name, stream, info) => {
@@ -49,10 +63,12 @@ export function parseMultipart(req, { maxFileBytes = 10 * 1024 * 1024 } = {}) {
           done(new Error(`файл больше ${Math.round(maxFileBytes / 1024 / 1024)} МБ`))
           return
         }
-        file = {
-          buffer: Buffer.concat(chunks),
-          filename: info.filename || 'flyer.bin',
-          mime: info.mimeType || 'application/octet-stream'
+        if (chunks.length) {
+          files.push({
+            buffer: Buffer.concat(chunks),
+            filename: info.filename || 'upload.bin',
+            mime: info.mimeType || 'application/octet-stream'
+          })
         }
         done()
       })

@@ -6,6 +6,7 @@ import {
   House,
   Image,
   Megaphone,
+  MessagesSquare,
   Radio,
   X
 } from 'lucide-vue-next'
@@ -14,7 +15,7 @@ import { useChannels } from '@/composables/useChannels'
 
 const route = useRoute()
 const open = ref(false)
-const { isOperator, me } = useAuth()
+const { isOperator, isSiteAdmin, me } = useAuth()
 const { channels, onlineCount } = useChannels()
 
 provide('openSidebar', () => {
@@ -22,11 +23,12 @@ provide('openSidebar', () => {
 })
 
 const allItems = [
-  { label: 'Обзор', to: '/', icon: House, roles: ['member', 'operator'] as const },
-  { label: 'Расписание', to: '/schedule', icon: CalendarDays, roles: ['operator'] as const },
-  { label: 'Флаеры', to: '/flyers', icon: Image, roles: ['member', 'operator'] as const },
-  { label: 'Срочное', to: '/urgent', icon: Megaphone, roles: ['member', 'operator'] as const },
-  { label: 'Каналы', to: '/channels', icon: Radio, roles: ['operator'] as const }
+  { label: 'Обзор', to: '/', icon: House, roles: ['member', 'digital', 'mailer'] as const },
+  { label: 'Расписание', to: '/schedule', icon: CalendarDays, roles: ['digital', 'mailer'] as const },
+  { label: 'Рассылка', to: '/flyers', icon: Image, roles: ['member', 'digital', 'mailer'] as const },
+  { label: 'Единый Сайт', to: '/site', icon: MessagesSquare, roles: ['member', 'digital', 'site_admin'] as const },
+  { label: 'Срочное', to: '/urgent', icon: Megaphone, roles: ['member', 'digital', 'mailer'] as const },
+  { label: 'Каналы', to: '/channels', icon: Radio, roles: ['digital', 'mailer'] as const }
 ]
 
 const items = computed(() => {
@@ -35,6 +37,12 @@ const items = computed(() => {
 })
 
 const channelTotal = computed(() => channels.value.length || 3)
+
+const footerHint = computed(() => {
+  if (isSiteAdmin.value) return 'чат с группами · админ сайта'
+  if (isOperator.value) return `${onlineCount.value} из ${channelTotal.value} каналов`
+  return 'участник · предложения на модерацию'
+})
 
 function isActive(path: string) {
   if (path === '/') return route.path === '/'
@@ -60,7 +68,7 @@ function close() {
     >
       <div class="flex items-center gap-2.5 border-b border-[var(--desk-line)] px-3 py-3.5">
         <RouterLink
-          to="/"
+          :to="isSiteAdmin ? '/site' : '/'"
           class="flex min-w-0 items-center gap-2.5"
           @click="close"
         >
@@ -107,16 +115,26 @@ function close() {
             {{ me?.label || '—' }}
           </p>
           <p class="text-[12px] text-[var(--desk-muted)]">
-            {{ isOperator ? `${onlineCount} из ${channelTotal} каналов` : 'участник · предложения на модерацию' }}
+            {{ footerHint }}
           </p>
         </div>
         <RouterLink
+          v-if="!isSiteAdmin"
           to="/urgent"
           class="btn btn-danger btn-sm btn-block"
           @click="close"
         >
           <Megaphone class="size-3.5" />
           {{ isOperator ? 'Срочное сообщение' : 'Предложить срочное' }}
+        </RouterLink>
+        <RouterLink
+          v-else
+          to="/site"
+          class="btn btn-primary btn-sm btn-block"
+          @click="close"
+        >
+          <MessagesSquare class="size-3.5" />
+          Единый Сайт
         </RouterLink>
       </div>
     </aside>

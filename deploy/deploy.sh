@@ -6,7 +6,11 @@ set -euo pipefail
 HOST="${DEPLOY_HOST:-root@88.218.171.254}"
 REMOTE_APP="/opt/mailing52"
 APP_URL="${APP_URL:-https://arnolder.ru}"
-SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=15 -o StrictHostKeyChecking=accept-new)
+SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
+# Опционально: mux (scripts/run-deploy.mjs) — против отвалов :22 mid-rsync
+if [[ -n "${M52_SSH_CONTROL:-}" ]]; then
+  SSH_OPTS+=(-o "ControlPath=${M52_SSH_CONTROL}" -o ControlMaster=auto -o ControlPersist=180)
+fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"

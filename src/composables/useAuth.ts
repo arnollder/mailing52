@@ -1,8 +1,9 @@
 import { computed, ref } from 'vue'
 
+export type AuthRole = 'member' | 'digital' | 'mailer' | 'site_admin'
 export type AuthMe = {
-  role: 'member' | 'operator'
-  orgType: 'group' | 'committee'
+  role: AuthRole
+  orgType: 'group' | 'committee' | 'staff'
   orgId: string
   label: string
 }
@@ -48,10 +49,27 @@ export async function apiFetch(input: string, init: RequestInit = {}) {
   return fetch(input, { ...init, headers })
 }
 
+function normalizeRole(role: string | undefined): AuthRole {
+  if (role === 'operator' || role === 'digital') return 'digital'
+  if (role === 'mailer') return 'mailer'
+  if (role === 'site_admin' || role === 'site-admin') return 'site_admin'
+  return 'member'
+}
+
 export function useAuth() {
   const isAuthed = computed(() => Boolean(me.value && token.value))
-  const isOperator = computed(() => me.value?.role === 'operator')
+  /** Рассылка: digital | mailer (бывший operator) */
+  const isOperator = computed(() => me.value?.role === 'digital' || me.value?.role === 'mailer')
   const isMember = computed(() => me.value?.role === 'member')
+  const canSiteAdmin = computed(() => me.value?.role === 'digital' || me.value?.role === 'site_admin')
+  const isSiteAdmin = computed(() => me.value?.role === 'site_admin')
+
+  function homePathFor(m: AuthMe | null | undefined) {
+    if (!m) return '/login'
+    if (m.role === 'site_admin') return '/site'
+    if (m.role === 'member') return '/flyers'
+    return '/'
+  }
 
   async function refreshMe() {
     const t = getAuthToken()
@@ -70,9 +88,12 @@ export function useAuth() {
       bootError.value = data.error || `HTTP ${res.status}`
       return null
     }
-    me.value = data.me
+    me.value = {
+      ...data.me,
+      role: normalizeRole(data.me.role)
+    }
     bootError.value = ''
-    return data.me
+    return me.value
   }
 
   async function login(raw: string) {
@@ -116,6 +137,9 @@ export function useAuth() {
     isAuthed,
     isOperator,
     isMember,
+    canSiteAdmin,
+    isSiteAdmin,
+    homePathFor,
     login,
     logout,
     refreshMe,

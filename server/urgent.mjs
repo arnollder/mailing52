@@ -46,7 +46,10 @@ export function createUrgentProposal(input) {
     throw Object.assign(new Error('Не выбран канал'), { status: 400 })
   }
   const now = new Date().toISOString()
-  const status = input.status || (input.createdByRole === 'operator' ? 'approved' : 'pending')
+  const mailRole = input.createdByRole === 'operator'
+    || input.createdByRole === 'digital'
+    || input.createdByRole === 'mailer'
+  const status = input.status || (mailRole ? 'approved' : 'pending')
   const item = {
     id: randomUUID().slice(0, 8),
     text,

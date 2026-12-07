@@ -110,7 +110,7 @@ onMounted(async () => {
               to="/flyers"
               class="text-xs text-moss-400 hover:underline"
             >
-              Флаеры
+              Рассылка
             </RouterLink>
           </div>
           <ul

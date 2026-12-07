@@ -1,18 +1,22 @@
 /**
- * Реестр токенов входа: группы (member) + Digital (operator).
+ * Реестр токенов входа.
+ * Роли: member | digital | mailer | site_admin
  * Источник: MAILING_TOKEN_<ORGID>=... или MAILING_TOKENS_JSON.
  */
 import { randomBytes } from 'node:crypto'
 
-/** @typedef {{ token: string, role: 'member'|'operator', orgType: 'group'|'committee', orgId: string, label: string }} AuthPrincipal */
+/** @typedef {'member'|'digital'|'mailer'|'site_admin'} AuthRole */
+/** @typedef {'group'|'committee'|'staff'} OrgType */
+/** @typedef {{ token: string, role: AuthRole, orgType: OrgType, orgId: string, label: string }} AuthPrincipal */
 
-/** Канонический каталог орг-ций (токены подставляются из env). */
 /**
- * Комитеты + группы locality 45 (na-russia) + online с аннн.рф.
- * Digital/КИТ = служака рассылки (operator); остальные комитеты = member.
+ * Digital = всё; mailer = рассылка; site_admin = только чат сайту;
+ * member = группы/комитеты.
  */
 export const ORG_CATALOG = [
-  { orgType: 'committee', orgId: 'digital', label: 'Digital (КИТ)', role: 'operator' },
+  { orgType: 'staff', orgId: 'digital', label: 'Digital (КИТ)', role: 'digital' },
+  { orgType: 'staff', orgId: 'mailer', label: 'Рассыльщик', role: 'mailer' },
+  { orgType: 'staff', orgId: 'site-admin', label: 'Админ сайта', role: 'site_admin' },
   { orgType: 'committee', orgId: 'mko', label: 'МКО', role: 'member' },
   { orgType: 'committee', orgId: 'litkom', label: 'Литком М52', role: 'member' },
   { orgType: 'committee', orgId: 'pso', label: 'ПСО', role: 'member' },
@@ -38,13 +42,21 @@ export const ORG_CATALOG = [
   { orgType: 'group', orgId: 'feniks-dzerzhinsk', label: 'Феникс (Дзержинск)', role: 'member' },
   { orgType: 'group', orgId: 'chistye-sarov', label: 'Чистые (Саров)', role: 'member' },
   { orgType: 'group', orgId: 'yuzhnaya', label: 'Южная', role: 'member' },
-  // online (аннн.рф), в locality API их нет
   { orgType: 'group', orgId: 'utro-online', label: 'Утро Online', role: 'member' },
   { orgType: 'group', orgId: 'vecher-online', label: 'Вечер Online', role: 'member' }
 ]
 
 function envKeyForOrgId(orgId) {
   return `MAILING_TOKEN_${String(orgId).toUpperCase().replace(/-/g, '_')}`
+}
+
+/** @param {string} raw */
+function normalizeRole(raw) {
+  const r = String(raw || '').trim()
+  if (r === 'operator' || r === 'digital') return 'digital'
+  if (r === 'mailer') return 'mailer'
+  if (r === 'site_admin' || r === 'site-admin') return 'site_admin'
+  return 'member'
 }
 
 /** @type {Map<string, AuthPrincipal>|null} */
@@ -62,10 +74,13 @@ function rebuild() {
         for (const row of arr) {
           const token = String(row.token || '').trim()
           if (!token) continue
+          const orgType = row.orgType === 'committee' || row.orgType === 'staff'
+            ? row.orgType
+            : 'group'
           map.set(token, {
             token,
-            role: row.role === 'operator' ? 'operator' : 'member',
-            orgType: row.orgType === 'committee' ? 'committee' : 'group',
+            role: normalizeRole(row.role),
+            orgType,
             orgId: String(row.orgId || '').trim(),
             label: String(row.label || row.orgId || '').trim()
           })
@@ -136,6 +151,14 @@ export function extractBearer(req) {
   return ''
 }
 
+export function canMail(role) {
+  return role === 'digital' || role === 'mailer'
+}
+
+export function canSiteAdmin(role) {
+  return role === 'digital' || role === 'site_admin'
+}
+
 /**
  * @returns {AuthPrincipal|null}
  */
@@ -149,7 +172,7 @@ export function requireAuth(req, res, json) {
 }
 
 /**
- * @param {'member'|'operator'|Array<'member'|'operator'>} roles
+ * @param {AuthRole|AuthRole[]} roles
  */
 export function requireRole(req, res, json, roles) {
   const principal = requireAuth(req, res, json)

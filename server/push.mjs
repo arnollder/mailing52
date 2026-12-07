@@ -87,8 +87,9 @@ export function removePushSubscription(endpoint) {
   return list.length !== next.length
 }
 
-function listByRole(role) {
-  return loadSubs().filter(r => r.role === role)
+function listByRoles(roles) {
+  const set = new Set(roles)
+  return loadSubs().filter(r => set.has(r.role))
 }
 
 function listByOrg(orgId) {
@@ -122,8 +123,13 @@ async function sendTo(subs, payload) {
   return { sent, failed, skipped: false }
 }
 
-export async function notifyOperators(payload) {
-  return sendTo(listByRole('operator'), payload)
+/** Рассылка / модерация: digital + mailer (+ legacy operator). */
+export async function notifyMailers(payload) {
+  return sendTo(listByRoles(['digital', 'mailer', 'operator']), payload)
+}
+
+export async function notifySiteAdmins(payload) {
+  return sendTo(listByRoles(['digital', 'site_admin']), payload)
 }
 
 export async function notifyOrg(orgId, payload) {
@@ -131,7 +137,7 @@ export async function notifyOrg(orgId, payload) {
 }
 
 export async function notifyNewFlyerProposal(flyer) {
-  return notifyOperators({
+  return notifyMailers({
     title: 'Новый флаер',
     body: `${flyer.orgLabel || flyer.orgId || 'Группа'}: ${flyer.title}`,
     url: '/flyers',
@@ -140,7 +146,7 @@ export async function notifyNewFlyerProposal(flyer) {
 }
 
 export async function notifyNewUrgentProposal(item) {
-  return notifyOperators({
+  return notifyMailers({
     title: 'Срочное предложение',
     body: `${item.orgLabel || item.orgId || 'Группа'}: ${(item.text || '').slice(0, 80)}`,
     url: '/urgent',
@@ -165,5 +171,34 @@ export async function notifyUrgentStatus(item, statusLabel) {
     body: (item.text || '').slice(0, 100),
     url: '/urgent',
     tag: `urgent-${item.id}-status`
+  })
+}
+
+export async function notifySiteChatNewMessage(thread, message) {
+  return notifySiteAdmins({
+    title: 'Сообщение админу сайта',
+    body: `${thread.orgLabel || thread.orgId}: ${(message.text || (message.images?.length ? 'фото' : '')).slice(0, 100)}`,
+    url: `/site?thread=${thread.id}`,
+    tag: `site-chat-${thread.id}`
+  })
+}
+
+export async function notifySiteChatReply(thread, message) {
+  if (!thread.orgId) return { sent: 0 }
+  return notifyOrg(thread.orgId, {
+    title: 'Ответ админа сайта',
+    body: (message.text || (message.images?.length ? 'фото' : 'ответ')).slice(0, 100),
+    url: '/site',
+    tag: `site-chat-${thread.id}-reply`
+  })
+}
+
+export async function notifySiteChatDone(thread, message) {
+  if (!thread.orgId) return { sent: 0 }
+  return notifyOrg(thread.orgId, {
+    title: message.done ? 'Отмечено выполнено' : 'Снята отметка',
+    body: (message.text || 'сообщение').slice(0, 100),
+    url: '/site',
+    tag: `site-chat-${message.id}-done`
   })
 }

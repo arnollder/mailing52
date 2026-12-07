@@ -351,7 +351,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <PageShell title="Флаеры">
+  <PageShell title="Рассылка">
     <template #actions>
       <button
         type="button"

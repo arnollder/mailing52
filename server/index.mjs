@@ -11,6 +11,7 @@ import QRCode from 'qrcode'
 import { loadEnv } from './load-env.mjs'
 import {
   authRegistrySize,
+  canMail,
   publicPrincipal,
   requireAuth,
   requireRole
@@ -49,11 +50,24 @@ import {
   notifyFlyerStatus,
   notifyNewFlyerProposal,
   notifyNewUrgentProposal,
+  notifySiteChatDone,
+  notifySiteChatNewMessage,
+  notifySiteChatReply,
   notifyUrgentStatus,
   removePushSubscription,
   upsertPushSubscription
 } from './push.mjs'
-import { parseMultipart } from './multipart.mjs'
+import { parseMultipart, parseMultipartFiles } from './multipart.mjs'
+import {
+  addMessage as addSiteMessage,
+  canAccessThread,
+  ensureThread,
+  getThread,
+  listMessages as listSiteMessages,
+  listThreads as listSiteThreads,
+  resolveChatFilePath,
+  setMessageDone
+} from './site-chats.mjs'
 import { ensureWa, getWaGroupInfo, getWaQr, getWaStatus, sendWaImage, sendWaText } from './wa.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
@@ -96,8 +110,23 @@ function requireApiKey(req, res, _url) {
   return Boolean(requireAuth(req, res, json))
 }
 
-function requireOperator(req, res) {
-  return requireRole(req, res, json, 'operator')
+/** Рассылка: digital | mailer */
+function requireMail(req, res) {
+  return requireRole(req, res, json, ['digital', 'mailer'])
+}
+
+/** Участник рассылки (не site_admin) */
+function requireMailParticipant(req, res) {
+  return requireRole(req, res, json, ['digital', 'mailer', 'member'])
+}
+
+/** Чат админу сайта */
+function requireSiteChat(req, res) {
+  return requireRole(req, res, json, ['digital', 'site_admin', 'member'])
+}
+
+function requireSiteAdmin(req, res) {
+  return requireRole(req, res, json, ['digital', 'site_admin'])
 }
 
 function requireAny(req, res) {
@@ -417,7 +446,7 @@ const server = createServer(async (req, res) => {
 
   // Каналы — только служака (Digital)
   if (req.method === 'GET' && url.pathname === '/api/channels') {
-    if (!requireOperator(req, res)) return
+    if (!requireMail(req, res)) return
     try {
       const wa = getWaStatus()
       const waGroup = await getWaGroupInfo()
@@ -522,14 +551,14 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/wa/status') {
-    if (!requireOperator(req, res)) return
+    if (!requireMail(req, res)) return
     const { authDir: _authDir, ...safe } = getWaStatus()
     return json(res, 200, { ok: true, ...safe })
   }
 
   // QR локально (png data-URL), без сторонних сервисов.
   if (req.method === 'GET' && url.pathname === '/api/wa/qr') {
-    if (!requireOperator(req, res)) return
+    if (!requireMail(req, res)) return
     const qr = getWaQr()
     const st = getWaStatus()
     if (st.open) {
@@ -565,7 +594,7 @@ const server = createServer(async (req, res) => {
 
   // Список предложений срочных
   if (req.method === 'GET' && url.pathname === '/api/urgent') {
-    const principal = requireAny(req, res)
+    const principal = requireMailParticipant(req, res)
     if (!principal) return
     return json(res, 200, {
       ok: true,
@@ -577,7 +606,7 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/urgent') {
-    const principal = requireAny(req, res)
+    const principal = requireMailParticipant(req, res)
     if (!principal) return
     try {
       const raw = await readBody(req)
@@ -594,8 +623,8 @@ const server = createServer(async (req, res) => {
         return json(res, 400, { ok: false, error: 'Не выбран канал' })
       }
 
-      // Member — только предложение; operator может сразу слать (sendNow=true)
-      const sendNow = principal.role === 'operator' && body.sendNow !== false && body.propose !== true
+      // Member — только предложение; digital/mailer могут сразу слать
+      const sendNow = canMail(principal.role) && body.sendNow !== false && body.propose !== true
       if (!sendNow) {
         const item = createUrgentProposal({
           text,
@@ -638,7 +667,7 @@ const server = createServer(async (req, res) => {
 
   const urgentModMatch = url.pathname.match(/^\/api\/urgent\/([^/]+)\/(approve|reject)$/)
   if (req.method === 'POST' && urgentModMatch) {
-    const principal = requireOperator(req, res)
+    const principal = requireMail(req, res)
     if (!principal) return
     const id = urgentModMatch[1]
     const action = urgentModMatch[2]
@@ -679,7 +708,7 @@ const server = createServer(async (req, res) => {
 
   // Превью: медитация + расписание на сегодня (без отправки)
   if (req.method === 'GET' && url.pathname === '/api/schedule/preview') {
-    if (!requireOperator(req, res)) return
+    if (!requireMail(req, res)) return
     try {
       const weekdayParam = url.searchParams.get('weekday')
       const weekday = weekdayParam ? Number(weekdayParam) : moscowNow().weekday
@@ -730,13 +759,13 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/schedule/status') {
-    if (!requireOperator(req, res)) return
+    if (!requireMail(req, res)) return
     return json(res, 200, { ok: true, status: getScheduleStatus(), moscow: moscowNow() })
   }
 
   // Принудительная отправка morning pack (медитация + расписание)
   if (req.method === 'POST' && url.pathname === '/api/schedule/send') {
-    if (!requireOperator(req, res)) return
+    if (!requireMail(req, res)) return
     try {
       const raw = await readBody(req)
       const body = raw ? JSON.parse(raw) : {}
@@ -765,7 +794,7 @@ const server = createServer(async (req, res) => {
 
   // ——— Флаеры ———
   if (req.method === 'GET' && url.pathname === '/api/flyers') {
-    const principal = requireAny(req, res)
+    const principal = requireMailParticipant(req, res)
     if (!principal) return
     return json(res, 200, {
       ok: true,
@@ -777,7 +806,7 @@ const server = createServer(async (req, res) => {
 
   const flyerImageMatch = url.pathname.match(/^\/api\/flyers\/([^/]+)\/image$/)
   if (req.method === 'GET' && flyerImageMatch) {
-    const principal = requireAny(req, res)
+    const principal = requireMailParticipant(req, res)
     if (!principal) return
     const flyer = getFlyerRaw(flyerImageMatch[1])
     if (!flyer) return json(res, 404, { ok: false, error: 'нет картинки' })
@@ -800,7 +829,7 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/flyers') {
-    const principal = requireAny(req, res)
+    const principal = requireMailParticipant(req, res)
     if (!principal) return
     try {
       const { fields, file } = await parseMultipart(req)
@@ -831,7 +860,7 @@ const server = createServer(async (req, res) => {
 
   const flyerModMatch = url.pathname.match(/^\/api\/flyers\/([^/]+)\/(approve|reject)$/)
   if (req.method === 'POST' && flyerModMatch) {
-    const principal = requireOperator(req, res)
+    const principal = requireMail(req, res)
     if (!principal) return
     try {
       const raw = await readBody(req)
@@ -857,7 +886,7 @@ const server = createServer(async (req, res) => {
 
   const flyerSendMatch = url.pathname.match(/^\/api\/flyers\/([^/]+)\/send$/)
   if (req.method === 'POST' && flyerSendMatch) {
-    if (!requireOperator(req, res)) return
+    if (!requireMail(req, res)) return
     try {
       const out = await sendFlyerById(
         flyerSendMatch[1],
@@ -881,7 +910,7 @@ const server = createServer(async (req, res) => {
   if (flyerIdMatch) {
     const id = flyerIdMatch[1]
     if (req.method === 'GET') {
-      const principal = requireAny(req, res)
+      const principal = requireMailParticipant(req, res)
       if (!principal) return
       const flyer = getFlyer(id)
       if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
@@ -891,7 +920,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { ok: true, flyer })
     }
     if (req.method === 'PUT' || req.method === 'PATCH') {
-      const principal = requireAny(req, res)
+      const principal = requireMailParticipant(req, res)
       if (!principal) return
       const existing = getFlyerRaw(id)
       if (!existing) return json(res, 404, { ok: false, error: 'не найден' })
@@ -925,7 +954,7 @@ const server = createServer(async (req, res) => {
       }
     }
     if (req.method === 'DELETE') {
-      const principal = requireAny(req, res)
+      const principal = requireMailParticipant(req, res)
       if (!principal) return
       const existing = getFlyerRaw(id)
       if (!existing) return json(res, 404, { ok: false, error: 'не найден' })
@@ -935,7 +964,7 @@ const server = createServer(async (req, res) => {
         }
       }
       if (url.searchParams.get('hard') === '1') {
-        if (principal.role !== 'operator') {
+        if (principal.role !== 'digital') {
           return json(res, 403, { ok: false, error: 'hard delete только Digital' })
         }
         const ok = deleteFlyer(id)
@@ -944,6 +973,147 @@ const server = createServer(async (req, res) => {
       const flyer = cancelFlyer(id)
       if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
       return json(res, 200, { ok: true, flyer })
+    }
+  }
+
+  // ——— Чаты админу сайта ———
+  if (req.method === 'GET' && url.pathname === '/api/site-chats') {
+    const principal = requireSiteChat(req, res)
+    if (!principal) return
+    return json(res, 200, {
+      ok: true,
+      threads: listSiteThreads({ orgId: principal.orgId, role: principal.role }),
+      me: publicPrincipal(principal)
+    })
+  }
+
+  if (req.method === 'POST' && url.pathname === '/api/site-chats') {
+    const principal = requireSiteChat(req, res)
+    if (!principal) return
+    if (principal.role !== 'member') {
+      return json(res, 403, { ok: false, error: 'чат создаёт только участник' })
+    }
+    const thread = ensureThread({ orgId: principal.orgId, orgLabel: principal.label })
+    return json(res, 200, { ok: true, thread })
+  }
+
+  const siteDoneMatch = url.pathname.match(/^\/api\/site-chats\/messages\/([^/]+)\/done$/)
+  if (req.method === 'POST' && siteDoneMatch) {
+    const principal = requireSiteAdmin(req, res)
+    if (!principal) return
+    try {
+      const raw = await readBody(req)
+      const body = raw ? JSON.parse(raw) : {}
+      const message = setMessageDone(siteDoneMatch[1], {
+        done: body.done !== false,
+        by: principal.label
+      })
+      if (!message) return json(res, 404, { ok: false, error: 'сообщение не найдено' })
+      const thread = getThread(message.threadId)
+      if (thread) notifySiteChatDone(thread, message).catch(() => {})
+      return json(res, 200, { ok: true, message })
+    } catch (err) {
+      return json(res, 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'done error'
+      })
+    }
+  }
+
+  const siteFileMatch = url.pathname.match(/^\/api\/site-chats\/([^/]+)\/files\/([^/]+)$/)
+  if (req.method === 'GET' && siteFileMatch) {
+    const principal = requireSiteChat(req, res)
+    if (!principal) return
+    const thread = getThread(siteFileMatch[1])
+    if (!thread || !canAccessThread(principal, thread)) {
+      return json(res, 403, { ok: false, error: 'нет доступа' })
+    }
+    const path = resolveChatFilePath(siteFileMatch[1], siteFileMatch[2])
+    if (!path) return json(res, 404, { ok: false, error: 'файл не найден' })
+    const buf = readFileSync(path)
+    const ext = extname(path).toLowerCase()
+    const type = ext === '.png'
+      ? 'image/png'
+      : ext === '.webp'
+        ? 'image/webp'
+        : ext === '.gif'
+          ? 'image/gif'
+          : 'image/jpeg'
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Content-Length': buf.length,
+      'Cache-Control': 'private, max-age=3600'
+    })
+    return res.end(buf)
+  }
+
+  const siteMsgsMatch = url.pathname.match(/^\/api\/site-chats\/([^/]+)\/messages$/)
+  if (siteMsgsMatch) {
+    const threadId = siteMsgsMatch[1]
+    if (req.method === 'GET') {
+      const principal = requireSiteChat(req, res)
+      if (!principal) return
+      const thread = getThread(threadId)
+      if (!thread || !canAccessThread(principal, thread)) {
+        return json(res, 403, { ok: false, error: 'нет доступа' })
+      }
+      return json(res, 200, {
+        ok: true,
+        thread,
+        messages: listSiteMessages(threadId)
+      })
+    }
+    if (req.method === 'POST') {
+      const principal = requireSiteChat(req, res)
+      if (!principal) return
+      try {
+        const thread = getThread(threadId)
+        if (!thread || !canAccessThread(principal, thread)) {
+          return json(res, 403, { ok: false, error: 'нет доступа' })
+        }
+        if (principal.role === 'member' && thread.orgId !== principal.orgId) {
+          return json(res, 403, { ok: false, error: 'чужой чат' })
+        }
+
+        const ct = req.headers['content-type'] || ''
+        let text = ''
+        /** @type {Array<{ buffer: Buffer, filename: string, mime: string }>} */
+        let files = []
+        if (ct.includes('multipart/form-data')) {
+          const parsed = await parseMultipartFiles(req)
+          text = parsed.fields.text || ''
+          files = parsed.files
+        } else {
+          const raw = await readBody(req)
+          const body = raw ? JSON.parse(raw) : {}
+          text = body.text || ''
+        }
+
+        const from = principal.role === 'member'
+          ? 'member'
+          : (principal.role === 'digital' ? 'digital' : 'site_admin')
+
+        const message = addSiteMessage({
+          threadId: thread.id,
+          from,
+          authorLabel: principal.label,
+          text,
+          files
+        })
+
+        if (from === 'member') {
+          notifySiteChatNewMessage(thread, message).catch(() => {})
+        } else {
+          notifySiteChatReply(thread, message).catch(() => {})
+        }
+
+        return json(res, 201, { ok: true, message, thread: getThread(thread.id) })
+      } catch (err) {
+        return json(res, err?.status || 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'message error'
+        })
+      }
     }
   }
 

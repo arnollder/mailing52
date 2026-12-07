@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
 
 const router = useRouter()
-const { login } = useAuth()
+const { login, homePathFor } = useAuth()
 const tokenInput = ref('')
 const error = ref('')
 const busy = ref(false)
@@ -14,7 +14,7 @@ async function onSubmit() {
   busy.value = true
   try {
     const me = await login(tokenInput.value)
-    await router.replace(me.role === 'operator' ? '/' : '/flyers')
+    await router.replace(homePathFor(me))
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'ошибка входа'
   } finally {
