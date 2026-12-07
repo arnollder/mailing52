@@ -34,6 +34,7 @@ import {
   listFlyers,
   moderateFlyer,
   processFlyerWindows,
+  purgeExpiredFlyerImages,
   resolveFlyerImagePath,
   sendFlyerById,
   updateFlyer
@@ -1122,6 +1123,14 @@ const server = createServer(async (req, res) => {
 
 server.listen(PORT, HOST, () => {
   console.log(`mailing52-api http://${HOST}:${PORT}`)
+  try {
+    const purge = purgeExpiredFlyerImages()
+    if (purge.purged || purge.orphans) {
+      console.log('[flyers] startup purge images', purge.purged, 'orphans=', purge.orphans)
+    }
+  } catch (err) {
+    console.warn('[flyers] startup purge failed', err instanceof Error ? err.message : err)
+  }
   startScheduleCron(async (trigger) => {
     console.log(`[schedule] ${trigger} start`)
     const out = await sendMorningPack({
@@ -1140,6 +1149,14 @@ server.listen(PORT, HOST, () => {
       console.log(`[flyers] ${trigger} windows`, fly.count, fly.dryRun ? 'dry-run' : '')
     } catch (err) {
       console.warn('[flyers] windows failed', err instanceof Error ? err.message : err)
+    }
+    try {
+      const purge = purgeExpiredFlyerImages()
+      if (purge.purged || purge.orphans) {
+        console.log(`[flyers] ${trigger} purge images`, purge.purged, 'orphans=', purge.orphans, 'today=', purge.today)
+      }
+    } catch (err) {
+      console.warn('[flyers] purge failed', err instanceof Error ? err.message : err)
     }
   })
 

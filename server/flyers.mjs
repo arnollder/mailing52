@@ -3,7 +3,7 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
-  mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync, readdirSync
+  mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync
 } from 'node:fs'
 import { resolve, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -68,13 +68,31 @@ export function resolveFlyerImagePath(flyer) {
   return existsSync(safe) ? safe : null
 }
 
+function isValidYmd(ymd) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(String(ymd || ''))
+}
+
 function ymdToUtcMs(ymd) {
   const [y, m, d] = ymd.split('-').map(Number)
   return Date.UTC(y, m - 1, d, 12, 0, 0)
 }
 
 export function daysUntilEvent(eventDate, todayYmd = moscowNow().ymd) {
+  if (!isValidYmd(eventDate) || !isValidYmd(todayYmd)) return NaN
   return Math.round((ymdToUtcMs(eventDate) - ymdToUtcMs(todayYmd)) / 86_400_000)
+}
+
+function removeFlyerDir(id) {
+  const dir = join(FLYERS_FILES, id)
+  if (!existsSync(dir)) return false
+  rmSync(dir, { recursive: true, force: true })
+  return true
+}
+
+/** Картинку можно сносить: день после eventDate (МСК) и позже. */
+function flyerImageExpired(eventDate, todayYmd) {
+  const days = daysUntilEvent(eventDate, todayYmd)
+  return Number.isFinite(days) && days <= -1
 }
 
 function windowKeyForDays(days) {
@@ -300,13 +318,9 @@ export function updateFlyer(id, input) {
 
   let imagePath = prev.imagePath || null
   if (hasNewFile) {
+    try { removeFlyerDir(id) } catch { /* ignore */ }
     const dir = join(FLYERS_FILES, id)
     mkdirSync(dir, { recursive: true })
-    try {
-      if (existsSync(dir)) {
-        for (const name of readdirSync(dir)) unlinkSync(join(dir, name))
-      }
-    } catch { /* ignore */ }
     const ext = extname(input.file.filename) || mimeExt(input.file.mime) || '.jpg'
     const name = `flyer${ext}`
     writeFileSync(join(dir, name), input.file.buffer)
@@ -344,12 +358,7 @@ export function deleteFlyer(id) {
   if (i < 0) return false
   const [removed] = list.splice(i, 1)
   saveList(list)
-  try {
-    const dir = join(FLYERS_FILES, id)
-    if (existsSync(dir)) {
-      for (const name of readdirSync(dir)) unlinkSync(join(dir, name))
-    }
-  } catch { /* ignore */ }
+  try { removeFlyerDir(id) } catch { /* ignore */ }
   return Boolean(removed)
 }
 
@@ -463,6 +472,64 @@ export async function processFlyerWindows(sendFn, opts = {}) {
   }
 
   return { ok: true, today, count: outs.length, results: outs, dryRun }
+}
+
+/**
+ * Картинки флаеров с диска — на следующий день после eventDate (МСК) и позже.
+ * Метаданные флаера оставляем, imagePath обнуляем. Сиротские папки тоже.
+ */
+export function purgeExpiredFlyerImages(todayYmd = moscowNow().ymd) {
+  const list = loadList()
+  const knownIds = new Set(list.map(f => f.id).filter(Boolean))
+  let purged = 0
+  let orphans = 0
+  let changed = false
+  const nowIso = new Date().toISOString()
+
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i]
+    if (!f?.id) continue
+    const dirExists = existsSync(join(FLYERS_FILES, f.id))
+    if (!f.imagePath && !dirExists) continue
+    if (!flyerImageExpired(f.eventDate, todayYmd)) continue
+
+    try {
+      removeFlyerDir(f.id)
+    } catch (err) {
+      console.warn('[flyers] purge fail', f.id, err instanceof Error ? err.message : err)
+      continue
+    }
+
+    if (f.imagePath) {
+      list[i] = {
+        ...f,
+        imagePath: null,
+        imagePurgedAt: nowIso,
+        updatedAt: nowIso
+      }
+      changed = true
+    }
+    purged += 1
+  }
+
+  try {
+    if (existsSync(FLYERS_FILES)) {
+      for (const name of readdirSync(FLYERS_FILES)) {
+        if (!name || name.startsWith('.') || knownIds.has(name)) continue
+        try {
+          removeFlyerDir(name)
+          orphans += 1
+        } catch (err) {
+          console.warn('[flyers] orphan purge fail', name, err instanceof Error ? err.message : err)
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[flyers] orphan scan fail', err instanceof Error ? err.message : err)
+  }
+
+  if (changed) saveList(list)
+  return { ok: true, today: todayYmd, purged, orphans }
 }
 
 export { FLYERS_FILES }

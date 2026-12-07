@@ -65,7 +65,7 @@ Web Push: VAPID + тумблер в шапке. Токены мессендже�
 - Кнопка **Отправить сейчас** — принудительно
 - `GET/POST /api/flyers`, `PUT/PATCH /api/flyers/:id`, `POST /api/flyers/:id/send`, `DELETE /api/flyers/:id`
 - `FLYER_DRY_RUN=1` — не слать флаеры реально (отдельно от `SCHEDULE_DRY_RUN`)
-- Файлы в `data/flyers/` (не в git)
+- Файлы в `data/flyers/` (не в git); картинки с диска чистятся утром на **следующий день** после даты мероприятия (`purgeExpiredFlyerImages` в cron)
 
 ### Единый Сайт
 
