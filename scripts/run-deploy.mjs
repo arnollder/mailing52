@@ -54,12 +54,13 @@ function waitSsh(tries = 40) {
 }
 
 function deployOnce() {
+  // SKIP_BUILD только если явно задан снаружи; иначе deploy.sh сам соберёт
+  const env = {
+    ...process.env,
+    M52_SSH_CONTROL: ctrlPath
+  }
   return spawnSync('bash', ['deploy/deploy.sh'], {
-    env: {
-      ...process.env,
-      SKIP_BUILD: '1',
-      M52_SSH_CONTROL: ctrlPath
-    },
+    env,
     stdio: 'inherit'
   })
 }
