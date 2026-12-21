@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, provide, ref } from 'vue'
+import { computed, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   CalendarDays,
+  ChevronLeft,
+  ChevronRight,
   House,
   Image,
   LogOut,
@@ -14,14 +16,29 @@ import {
 import { useAuth } from '@/composables/useAuth'
 import { useChannels } from '@/composables/useChannels'
 
+const COLLAPSE_KEY = 'mailing52-sidebar-collapsed'
+
 const route = useRoute()
 const router = useRouter()
 const open = ref(false)
+const collapsed = ref(false)
 const { isOperator, isSiteAdmin, me, logout } = useAuth()
 const { channels, onlineCount } = useChannels()
 
 provide('openSidebar', () => {
   open.value = true
+})
+
+onMounted(() => {
+  try {
+    collapsed.value = localStorage.getItem(COLLAPSE_KEY) === '1'
+  } catch { /* ignore */ }
+})
+
+watch(collapsed, (v) => {
+  try {
+    localStorage.setItem(COLLAPSE_KEY, v ? '1' : '0')
+  } catch { /* ignore */ }
 })
 
 const allItems = [
@@ -55,6 +72,10 @@ function close() {
   open.value = false
 }
 
+function toggleCollapsed() {
+  collapsed.value = !collapsed.value
+}
+
 function onLogout() {
   logout()
   close()
@@ -71,31 +92,64 @@ function onLogout() {
     />
 
     <aside
-      class="fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-[var(--desk-line)] bg-[var(--desk-elevated)]/95 backdrop-blur-md transition-transform lg:static lg:translate-x-0"
-      :class="open ? 'translate-x-0' : '-translate-x-full'"
+      class="fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-[var(--desk-line)] bg-[var(--desk-elevated)]/95 backdrop-blur-md transition-[transform,width] lg:static lg:translate-x-0"
+      :class="[
+        open ? 'translate-x-0' : '-translate-x-full',
+        collapsed ? 'lg:w-16' : 'lg:w-60'
+      ]"
     >
-      <div class="flex items-center gap-2.5 border-b border-[var(--desk-line)] px-3 py-3.5">
+      <div
+        class="flex items-center gap-2.5 border-b border-[var(--desk-line)] px-3 py-3.5"
+        :class="collapsed ? 'lg:flex-col lg:gap-2 lg:px-2' : ''"
+      >
         <RouterLink
           :to="isSiteAdmin ? '/site' : '/'"
           class="flex min-w-0 items-center gap-2.5"
+          :class="collapsed ? 'lg:justify-center' : ''"
           @click="close"
         >
           <span class="grid size-9 shrink-0 place-items-center rounded-xl bg-moss-500/15 text-xs font-bold tracking-wide text-moss-400 ring-1 ring-moss-400/30">
             NA
           </span>
-          <span class="min-w-0 leading-tight">
+          <span
+            class="min-w-0 leading-tight"
+            :class="collapsed ? 'lg:hidden' : ''"
+          >
             <span class="font-display block truncate text-[15px] font-semibold">Digital</span>
             <span class="block truncate text-[11px] text-[var(--desk-muted)]">М52</span>
           </span>
         </RouterLink>
-        <button
-          type="button"
-          class="btn btn-ghost ms-auto lg:hidden"
-          aria-label="Закрыть меню"
-          @click="close"
+        <div class="ms-auto lg:hidden">
+          <button
+            type="button"
+            class="btn btn-ghost"
+            aria-label="Закрыть меню"
+            @click="close"
+          >
+            <X class="size-4" />
+          </button>
+        </div>
+        <div
+          class="hidden lg:block"
+          :class="collapsed ? '' : 'ms-auto'"
         >
-          <X class="size-4" />
-        </button>
+          <button
+            type="button"
+            class="btn btn-ghost"
+            :aria-label="collapsed ? 'Развернуть меню' : 'Свернуть меню'"
+            :title="collapsed ? 'Развернуть меню' : 'Свернуть меню'"
+            @click="toggleCollapsed"
+          >
+            <ChevronRight
+              v-if="collapsed"
+              class="size-4"
+            />
+            <ChevronLeft
+              v-else
+              class="size-4"
+            />
+          </button>
+        </div>
       </div>
 
       <nav class="flex flex-1 flex-col gap-1 px-2 py-3">
@@ -104,21 +158,31 @@ function onLogout() {
           :key="item.to"
           :to="item.to"
           class="flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-colors"
-          :class="isActive(item.to)
-            ? 'nav-link-active'
-            : 'nav-link-idle text-[var(--desk-muted)]'"
+          :class="[
+            isActive(item.to)
+              ? 'nav-link-active'
+              : 'nav-link-idle text-[var(--desk-muted)]',
+            collapsed ? 'lg:justify-center lg:px-2' : ''
+          ]"
+          :title="collapsed ? item.label : undefined"
           @click="close"
         >
           <component
             :is="item.icon"
             class="size-4 shrink-0"
           />
-          {{ item.label }}
+          <span :class="collapsed ? 'lg:hidden' : ''">{{ item.label }}</span>
         </RouterLink>
       </nav>
 
-      <div class="space-y-3 border-t border-[var(--desk-line)] px-3 py-3.5">
-        <div class="rounded-xl bg-moss-500/10 px-3 py-2.5 ring-1 ring-moss-400/20">
+      <div
+        class="space-y-3 border-t border-[var(--desk-line)] px-3 py-3.5"
+        :class="collapsed ? 'lg:px-2' : ''"
+      >
+        <div
+          class="rounded-xl bg-moss-500/10 px-3 py-2.5 ring-1 ring-moss-400/20"
+          :class="collapsed ? 'lg:hidden' : ''"
+        >
           <p class="mb-1 text-[10px] uppercase tracking-[0.14em] text-moss-400/80">
             {{ me?.label || '—' }}
           </p>
@@ -130,27 +194,32 @@ function onLogout() {
           v-if="!isSiteAdmin"
           to="/urgent"
           class="btn btn-danger btn-sm btn-block"
+          :title="isOperator ? 'Срочное сообщение' : 'Предложить срочное'"
           @click="close"
         >
           <Megaphone class="size-3.5" />
-          {{ isOperator ? 'Срочное сообщение' : 'Предложить срочное' }}
+          <span :class="collapsed ? 'lg:hidden' : ''">
+            {{ isOperator ? 'Срочное сообщение' : 'Предложить срочное' }}
+          </span>
         </RouterLink>
         <RouterLink
           v-else
           to="/site"
           class="btn btn-primary btn-sm btn-block"
+          title="Единый Сайт"
           @click="close"
         >
           <MessagesSquare class="size-3.5" />
-          Единый Сайт
+          <span :class="collapsed ? 'lg:hidden' : ''">Единый Сайт</span>
         </RouterLink>
         <button
           type="button"
           class="btn btn-outline btn-sm btn-block"
+          title="Выйти"
           @click="onLogout"
         >
           <LogOut class="size-3.5" />
-          Выйти
+          <span :class="collapsed ? 'lg:hidden' : ''">Выйти</span>
         </button>
       </div>
     </aside>

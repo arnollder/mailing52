@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { inject } from 'vue'
 import { useRouter } from 'vue-router'
-import { LogOut, Menu } from 'lucide-vue-next'
+import { ChevronRight, LogOut } from 'lucide-vue-next'
 import InstallAppButton from '@/components/InstallAppButton.vue'
 import PushToggle from '@/components/PushToggle.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
@@ -28,16 +28,19 @@ function onLogout() {
 <template>
   <div class="flex min-h-0 min-w-0 flex-1 flex-col">
     <header class="flex h-14 shrink-0 items-center gap-2 border-b border-[var(--desk-line)] bg-[var(--desk-elevated)]/80 px-3 backdrop-blur-md sm:gap-3 sm:px-5">
-      <button
-        type="button"
-        class="btn btn-ghost btn-sm lg:hidden"
-        aria-label="Меню"
-        @click="openSidebar()"
-      >
-        <Menu class="size-4" />
-      </button>
+      <div class="lg:hidden">
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          aria-label="Открыть меню"
+          title="Открыть меню"
+          @click="openSidebar()"
+        >
+          <ChevronRight class="size-4" />
+        </button>
+      </div>
       <slot name="leading" />
-      <h1 class="font-display min-w-0 flex-1 truncate text-base font-semibold tracking-tight text-[var(--desk-ink)] sm:text-lg">
+      <h1 class="sr-only">
         {{ title }}
       </h1>
       <div class="ms-auto flex shrink-0 items-center gap-1 sm:gap-2">
