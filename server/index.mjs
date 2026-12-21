@@ -966,7 +966,9 @@ const server = createServer(async (req, res) => {
       const existing = getFlyerRaw(id)
       if (!existing) return json(res, 404, { ok: false, error: 'не найден' })
       if (principal.role === 'member') {
-        if (existing.orgId !== principal.orgId || existing.status !== 'pending') {
+        const canCancel = existing.orgId === principal.orgId
+          && (existing.status === 'pending' || existing.status === 'rejected')
+        if (!canCancel) {
           return json(res, 403, { ok: false, error: 'нельзя отменить' })
         }
       }

@@ -4,12 +4,12 @@ import { ImagePlus, Pencil, Send, Trash2, Upload, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { useToast } from '@/composables/useToast'
 import { apiFetch, useAuth } from '@/composables/useAuth'
-import { channelMeta, eventTypeLabel, type Channel, type EventType } from '@/data/mock'
+import { channelMeta, type Channel } from '@/data/mock'
 
 type FlyerApi = {
   id: string
   title: string
-  type: EventType | string
+  type?: string
   eventDate: string
   place?: string
   caption?: string
@@ -53,7 +53,6 @@ const MAX_FILE_MB = 10
 
 const form = reactive({
   title: '',
-  type: 'meeting' as EventType,
   eventDate: '',
   place: '',
   channels: ['telegram', 'max', 'whatsapp'] as Channel[],
@@ -61,7 +60,6 @@ const form = reactive({
 })
 
 const allChannels: Channel[] = ['telegram', 'max', 'whatsapp']
-const typeKeys = Object.keys(eventTypeLabel) as EventType[]
 
 const statusLabel: Record<string, string> = {
   pending: 'на модерации',
@@ -195,7 +193,6 @@ function resetForm() {
   form.eventDate = ''
   form.place = ''
   form.caption = ''
-  form.type = 'meeting'
   form.channels = ['telegram', 'max', 'whatsapp']
 }
 
@@ -237,7 +234,6 @@ function openEdit(f: FlyerApi) {
   editingHasImage.value = Boolean(f.hasImage || f.imageUrl)
   files.value = null
   form.title = f.title || ''
-  form.type = (typeKeys.includes(f.type as EventType) ? f.type : 'other') as EventType
   form.eventDate = f.eventDate || ''
   form.place = f.place || ''
   form.caption = f.caption || ''
@@ -301,7 +297,7 @@ async function publish() {
     fd.append('eventDate', form.eventDate)
     fd.append('caption', form.caption.trim())
     fd.append('place', form.place.trim())
-    fd.append('type', form.type)
+    fd.append('type', 'other')
     fd.append('channels', JSON.stringify(form.channels))
     if (files.value) fd.append('file', files.value)
 
@@ -497,10 +493,9 @@ onUnmounted(() => {
         v-if="flyers.length"
         class="desk-surface overflow-hidden rounded-2xl"
       >
-        <div class="hidden border-b border-[var(--desk-line)] px-4 py-2 text-[11px] uppercase tracking-[0.12em] text-[var(--desk-muted)] sm:grid sm:grid-cols-[7rem_1fr_6.5rem_5.5rem_7rem_4.5rem] sm:gap-3">
+        <div class="hidden border-b border-[var(--desk-line)] px-4 py-2 text-[11px] uppercase tracking-[0.12em] text-[var(--desk-muted)] sm:grid sm:grid-cols-[7rem_1fr_5.5rem_7rem_4.5rem] sm:gap-3">
           <span>Дата</span>
           <span>Название</span>
-          <span>Тип</span>
           <span>Статус</span>
           <span>Окна</span>
           <span>Каналы</span>
@@ -515,7 +510,7 @@ onUnmounted(() => {
               class="flyer-row w-full px-4 py-3 text-left transition-colors hover:bg-[var(--desk-hover)]"
               @click="openDetail(flyer)"
             >
-              <div class="grid gap-1 sm:grid-cols-[7rem_1fr_6.5rem_5.5rem_7rem_4.5rem] sm:items-center sm:gap-3">
+              <div class="grid gap-1 sm:grid-cols-[7rem_1fr_5.5rem_7rem_4.5rem] sm:items-center sm:gap-3">
                 <span class="text-sm font-medium tabular-nums">
                   {{ formatDate(flyer.eventDate) }}
                 </span>
@@ -529,9 +524,6 @@ onUnmounted(() => {
                   >
                     {{ flyer.place }}
                   </span>
-                </span>
-                <span class="text-xs text-[var(--desk-muted)] sm:text-sm">
-                  {{ eventTypeLabel[flyer.type as EventType] || flyer.type }}
                 </span>
                 <span class="min-w-0">
                   <span
@@ -605,9 +597,6 @@ onUnmounted(() => {
           </div>
 
           <div class="flex flex-col gap-2 p-4">
-            <p class="text-[11px] font-semibold uppercase tracking-[0.12em] text-moss-400">
-              {{ eventTypeLabel[detail.type as EventType] || detail.type }}
-            </p>
             <p class="text-sm text-[var(--desk-muted)]">
               {{ formatDate(detail.eventDate) }}
               <span v-if="detail.place"> · {{ detail.place }}</span>
@@ -690,7 +679,7 @@ onUnmounted(() => {
           class="flex flex-wrap justify-end gap-2 border-t border-[var(--desk-line)] p-4"
         >
           <button
-            v-if="detail.status === 'scheduled' || detail.status === 'pending'"
+            v-if="detail.status === 'scheduled' || detail.status === 'pending' || detail.status === 'rejected'"
             type="button"
             class="btn btn-ghost btn-sm"
             @click="cancel(detail)"
@@ -812,22 +801,6 @@ onUnmounted(() => {
               class="input"
               placeholder="Семинар / юбилей / рабочка"
             >
-          </label>
-
-          <label class="field">
-            <span class="field-label">Тип</span>
-            <select
-              v-model="form.type"
-              class="select"
-            >
-              <option
-                v-for="k in typeKeys"
-                :key="k"
-                :value="k"
-              >
-                {{ eventTypeLabel[k] }}
-              </option>
-            </select>
           </label>
 
           <label class="field min-w-0">
