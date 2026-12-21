@@ -245,6 +245,10 @@ export function moderateFlyer(id, opts) {
   if (prev.status !== 'pending') {
     throw Object.assign(new Error('уже обработан'), { status: 400 })
   }
+  const note = String(opts.note || '').trim()
+  if (opts.action === 'reject' && !note) {
+    throw Object.assign(new Error('укажи причину отклонения'), { status: 400 })
+  }
   const now = new Date().toISOString()
   const next = {
     ...prev,
@@ -252,7 +256,7 @@ export function moderateFlyer(id, opts) {
     moderation: {
       by: opts.by,
       at: now,
-      note: opts.note || '',
+      note,
       action: opts.action
     },
     updatedAt: now

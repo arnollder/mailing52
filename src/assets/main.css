@@ -286,9 +286,7 @@ body,
 }
 
 .flyer-badge {
-  background: color-mix(in oklab, black 45%, transparent);
-  color: #e8f0ea;
-  border-color: transparent;
+  backdrop-filter: blur(4px);
 }
 
 .channel-dot-online {

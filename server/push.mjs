@@ -156,9 +156,13 @@ export async function notifyNewUrgentProposal(item) {
 
 export async function notifyFlyerStatus(flyer, statusLabel) {
   if (!flyer.orgId) return { sent: 0 }
+  const note = String(flyer.moderation?.note || '').trim()
+  const body = note && /отклон/i.test(String(statusLabel || ''))
+    ? `${flyer.title}: ${note}`
+    : flyer.title
   return notifyOrg(flyer.orgId, {
     title: `Флаер: ${statusLabel}`,
-    body: flyer.title,
+    body: body.slice(0, 120),
     url: '/flyers',
     tag: `flyer-${flyer.id}-status`
   })

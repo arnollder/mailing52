@@ -19,6 +19,12 @@ type FlyerApi = {
   orgLabel?: string
   hasImage?: boolean
   imageUrl?: string | null
+  moderation?: {
+    by?: string
+    at?: string
+    note?: string
+    action?: string
+  } | null
   sentWindows?: {
     d7?: string | { at?: string, dryRun?: boolean }
     d3?: string | { at?: string, dryRun?: boolean }
@@ -33,6 +39,9 @@ const createOpen = ref(false)
 const editingId = ref<string | null>(null)
 const editingHasImage = ref(false)
 const detail = ref<FlyerApi | null>(null)
+const rejectOpen = ref(false)
+const rejectNote = ref('')
+const moderating = ref(false)
 const loading = ref(false)
 const saving = ref(false)
 const sendingId = ref<string | null>(null)
@@ -63,23 +72,51 @@ const statusLabel: Record<string, string> = {
   cancelled: 'отменён'
 }
 
+type FlyerStatusTone = 'ok' | 'wait' | 'bad' | 'muted'
+
+function flyerStatusTone(status: string): FlyerStatusTone {
+  if (status === 'sent' || status === 'approved') return 'ok'
+  if (status === 'pending' || status === 'scheduled') return 'wait'
+  if (status === 'rejected' || status === 'cancelled') return 'bad'
+  return 'muted'
+}
+
+const flyerStatusTextClass: Record<FlyerStatusTone, string> = {
+  ok: 'text-moss-600 dark:text-moss-400',
+  wait: 'text-amber-600 dark:text-amber-300',
+  bad: 'text-red-600 dark:text-red-400',
+  muted: 'text-[var(--desk-muted)]'
+}
+
+/** ! — иначе глобальный .badge перебивает bg/color */
+const flyerStatusBadgeClass: Record<FlyerStatusTone, string> = {
+  ok: '!border-moss-400/50 !bg-moss-500/35 !text-moss-50',
+  wait: '!border-amber-400/50 !bg-amber-500/40 !text-amber-50',
+  bad: '!border-red-400/50 !bg-red-500/40 !text-red-50',
+  muted: '!border-[var(--desk-line)] !bg-black/45 !text-white/90'
+}
+
 const channelShort: Record<Channel, string> = {
   telegram: 'TG',
   max: 'MX',
   whatsapp: 'WA'
 }
 
+const editingFlyer = computed(() =>
+  editingId.value ? flyers.value.find(f => f.id === editingId.value) || null : null
+)
 const formTitle = computed(() => {
   if (!editingId.value) return 'Новый флаер'
-  const cur = flyers.value.find(f => f.id === editingId.value)
-  return cur?.status === 'rejected' ? 'Исправить флаер' : 'Редактировать флаер'
+  return editingFlyer.value?.status === 'rejected' ? 'Исправить флаер' : 'Редактировать флаер'
 })
 const saveLabel = computed(() => {
   if (saving.value) return 'Сохраняю…'
   if (!editingId.value) return 'В очередь'
-  const cur = flyers.value.find(f => f.id === editingId.value)
-  return cur?.status === 'rejected' ? 'На модерацию' : 'Сохранить'
+  return editingFlyer.value?.status === 'rejected' ? 'На модерацию' : 'Сохранить'
 })
+const editingRejectNote = computed(() =>
+  editingFlyer.value?.status === 'rejected' ? (editingFlyer.value.moderation?.note || '') : ''
+)
 
 const canSave = computed(() => {
   const hasMedia = Boolean(files.value)
@@ -163,11 +200,25 @@ function resetForm() {
 }
 
 function openDetail(f: FlyerApi) {
+  rejectOpen.value = false
+  rejectNote.value = ''
   detail.value = f
 }
 
 function closeDetail() {
   detail.value = null
+  rejectOpen.value = false
+  rejectNote.value = ''
+}
+
+function startReject() {
+  rejectOpen.value = true
+  rejectNote.value = ''
+}
+
+function cancelReject() {
+  rejectOpen.value = false
+  rejectNote.value = ''
 }
 
 function closeEditor() {
@@ -197,6 +248,10 @@ function openEdit(f: FlyerApi) {
 
 function onKeydown(e: KeyboardEvent) {
   if (e.key !== 'Escape') return
+  if (detail.value && rejectOpen.value) {
+    cancelReject()
+    return
+  }
   if (detail.value) {
     closeDetail()
     return
@@ -325,22 +380,30 @@ async function sendNow(f: FlyerApi) {
 }
 
 async function moderate(f: FlyerApi, action: 'approve' | 'reject') {
+  const note = action === 'reject' ? rejectNote.value.trim() : ''
+  if (action === 'reject' && !note) {
+    toast.add({ title: 'Причина', description: 'Напиши, почему отклоняешь', tone: 'warning' })
+    return
+  }
+  moderating.value = true
   try {
     const res = await apiFetch(`/api/flyers/${f.id}/${action}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({})
+      body: JSON.stringify(action === 'reject' ? { note } : {})
     })
-    const data = await res.json().catch(() => ({})) as { ok?: boolean, error?: string }
+    const data = await res.json().catch(() => ({})) as { ok?: boolean, error?: string, flyer?: FlyerApi }
     if (!res.ok || !data.ok) {
       toast.add({ title: 'Модерация не прошла', description: data.error || `HTTP ${res.status}`, tone: 'error' })
       return
     }
     toast.add({
       title: action === 'approve' ? 'Одобрено' : 'Отклонено',
-      description: f.title,
+      description: action === 'reject' ? note : f.title,
       tone: action === 'approve' ? 'success' : 'neutral'
     })
+    rejectOpen.value = false
+    rejectNote.value = ''
     await loadFlyers()
   } catch (err) {
     toast.add({
@@ -348,6 +411,8 @@ async function moderate(f: FlyerApi, action: 'approve' | 'reject') {
       description: err instanceof Error ? err.message : 'ошибка',
       tone: 'error'
     })
+  } finally {
+    moderating.value = false
   }
 }
 
@@ -468,8 +533,19 @@ onUnmounted(() => {
                 <span class="text-xs text-[var(--desk-muted)] sm:text-sm">
                   {{ eventTypeLabel[flyer.type as EventType] || flyer.type }}
                 </span>
-                <span class="text-xs sm:text-sm">
-                  {{ statusLabel[flyer.status] || flyer.status }}
+                <span class="min-w-0">
+                  <span
+                    class="block text-xs font-semibold sm:text-sm"
+                    :class="flyerStatusTextClass[flyerStatusTone(flyer.status)]"
+                  >
+                    {{ statusLabel[flyer.status] || flyer.status }}
+                  </span>
+                  <span
+                    v-if="flyer.status === 'rejected' && flyer.moderation?.note"
+                    class="mt-0.5 block truncate text-[11px] text-red-600/80 dark:text-red-300/80"
+                  >
+                    {{ flyer.moderation.note }}
+                  </span>
                 </span>
                 <span class="font-mono text-[11px] text-[var(--desk-muted)]">
                   {{ windowsShort(flyer) }}
@@ -519,7 +595,10 @@ onUnmounted(() => {
               Без картинки · только текст
             </div>
             <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-3">
-              <span class="badge flyer-badge">
+              <span
+                class="badge flyer-badge font-semibold"
+                :class="flyerStatusBadgeClass[flyerStatusTone(detail.status)]"
+              >
                 {{ statusLabel[detail.status] || detail.status }}
               </span>
             </div>
@@ -539,6 +618,23 @@ onUnmounted(() => {
             >
               {{ detail.caption }}
             </p>
+            <div
+              v-if="detail.status === 'rejected' && detail.moderation?.note"
+              class="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2.5"
+            >
+              <p class="text-[11px] font-semibold uppercase tracking-[0.1em] text-red-600 dark:text-red-300">
+                Причина отклонения
+              </p>
+              <p class="mt-1 whitespace-pre-wrap text-sm leading-relaxed text-[var(--desk-ink)]">
+                {{ detail.moderation.note }}
+              </p>
+              <p
+                v-if="detail.moderation.by"
+                class="mt-1.5 text-[11px] text-[var(--desk-muted)]"
+              >
+                {{ detail.moderation.by }}
+              </p>
+            </div>
             <p class="text-[11px] text-[var(--desk-muted)]">
               D−7: {{ windowBadge(detail, 'd7') }} ·
               D−3: {{ windowBadge(detail, 'd3') }} ·
@@ -556,7 +652,43 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div class="flex flex-wrap justify-end gap-2 border-t border-[var(--desk-line)] p-4">
+        <div
+          v-if="isOperator && detail.status === 'pending' && rejectOpen"
+          class="border-t border-[var(--desk-line)] p-4"
+        >
+          <label class="mb-1.5 block text-[11px] font-semibold uppercase tracking-[0.1em] text-[var(--desk-muted)]">
+            Причина отклонения
+          </label>
+          <textarea
+            v-model="rejectNote"
+            rows="3"
+            class="field mb-3 w-full resize-none text-sm"
+            placeholder="Что исправить группе…"
+            :disabled="moderating"
+          />
+          <div class="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              :disabled="moderating"
+              @click="cancelReject"
+            >
+              Назад
+            </button>
+            <button
+              type="button"
+              class="btn btn-danger btn-sm"
+              :disabled="moderating || !rejectNote.trim()"
+              @click="moderate(detail, 'reject')"
+            >
+              {{ moderating ? '…' : 'Отклонить' }}
+            </button>
+          </div>
+        </div>
+        <div
+          v-else
+          class="flex flex-wrap justify-end gap-2 border-t border-[var(--desk-line)] p-4"
+        >
           <button
             v-if="detail.status === 'scheduled' || detail.status === 'pending'"
             type="button"
@@ -579,13 +711,15 @@ onUnmounted(() => {
             <button
               type="button"
               class="btn btn-ghost btn-sm"
-              @click="moderate(detail, 'reject')"
+              :disabled="moderating"
+              @click="startReject"
             >
               Отклонить
             </button>
             <button
               type="button"
               class="btn btn-primary btn-sm"
+              :disabled="moderating"
               @click="moderate(detail, 'approve')"
             >
               Одобрить
@@ -626,6 +760,17 @@ onUnmounted(() => {
         </div>
 
         <div class="flex flex-1 flex-col gap-4 overflow-auto p-4">
+          <div
+            v-if="editingRejectNote"
+            class="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2.5"
+          >
+            <p class="text-[11px] font-semibold uppercase tracking-[0.1em] text-red-600 dark:text-red-300">
+              Почему отклонили
+            </p>
+            <p class="mt-1 whitespace-pre-wrap text-sm leading-relaxed">
+              {{ editingRejectNote }}
+            </p>
+          </div>
           <div class="field">
             <span class="field-label">{{ editingId ? 'Новый файл (необязательно)' : 'Файл (если есть)' }}</span>
             <input
