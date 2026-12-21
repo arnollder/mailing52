@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, ImagePlus, Paperclip, Send } from 'lucide-vue-next'
+import { Check, ImagePlus, Loader2, Send, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { apiFetch, useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
@@ -33,6 +33,20 @@ type ChatMessage = {
   doneBy?: string | null
 }
 
+type PendingPhoto = {
+  id: string
+  file: File | null
+  previewUrl: string
+  name: string
+  status: 'processing' | 'ready' | 'error'
+  error?: string
+}
+
+const MAX_PHOTOS = 8
+const MAX_EDGE = 1920
+const JPEG_QUALITY = 0.82
+const OK_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
+
 const toast = useToast()
 const route = useRoute()
 const router = useRouter()
@@ -45,7 +59,7 @@ const loadingThreads = ref(false)
 const loadingMessages = ref(false)
 const sending = ref(false)
 const text = ref('')
-const files = ref<File[]>([])
+const photos = ref<PendingPhoto[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -61,6 +75,14 @@ const pageTitle = computed(() =>
 )
 
 const canCompose = computed(() => Boolean(activeId.value) || isMember.value)
+const readyPhotos = computed(() => photos.value.filter(p => p.status === 'ready' && p.file))
+const photosBusy = computed(() => photos.value.some(p => p.status === 'processing'))
+const canSend = computed(() =>
+  canCompose.value
+  && !sending.value
+  && !photosBusy.value
+  && (Boolean(text.value.trim()) || readyPhotos.value.length > 0)
+)
 
 function fmtTime(iso?: string | null) {
   if (!iso) return ''
@@ -80,6 +102,72 @@ async function scrollBottom() {
   await nextTick()
   const el = scroller.value
   if (el) el.scrollTop = el.scrollHeight
+}
+
+function revokePreview(p: PendingPhoto) {
+  if (p.previewUrl.startsWith('blob:')) URL.revokeObjectURL(p.previewUrl)
+}
+
+function loadImageElement(file: File): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file)
+    const img = new Image()
+    img.onload = () => {
+      URL.revokeObjectURL(url)
+      resolve(img)
+    }
+    img.onerror = () => {
+      URL.revokeObjectURL(url)
+      reject(new Error('decode'))
+    }
+    img.src = url
+  })
+}
+
+async function fileToJpeg(file: File): Promise<File> {
+  let source: ImageBitmap | HTMLImageElement
+  let closeBitmap: ImageBitmap | null = null
+  try {
+    closeBitmap = await createImageBitmap(file, { imageOrientation: 'from-image' })
+    source = closeBitmap
+  } catch {
+    source = await loadImageElement(file)
+  }
+
+  const w = source.width
+  const h = source.height
+  const scale = Math.min(1, MAX_EDGE / Math.max(w, h))
+  const cw = Math.max(1, Math.round(w * scale))
+  const ch = Math.max(1, Math.round(h * scale))
+  const canvas = document.createElement('canvas')
+  canvas.width = cw
+  canvas.height = ch
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    closeBitmap?.close()
+    throw new Error('canvas')
+  }
+  ctx.drawImage(source, 0, 0, cw, ch)
+  closeBitmap?.close()
+
+  const blob = await new Promise<Blob>((resolve, reject) => {
+    canvas.toBlob(
+      (b) => (b ? resolve(b) : reject(new Error('jpeg'))),
+      'image/jpeg',
+      JPEG_QUALITY
+    )
+  })
+
+  const base = file.name.replace(/\.[^.]+$/, '') || 'photo'
+  return new File([blob], `${base}.jpg`, { type: 'image/jpeg' })
+}
+
+async function preparePhoto(file: File): Promise<File> {
+  const mime = (file.type || '').toLowerCase()
+  const lightEnough = file.size <= 2.5 * 1024 * 1024
+  // HEIC/пустой mime/жирные кадры с iPhone — в JPEG, иначе сервер/multipart отваливаются
+  if (OK_MIME.has(mime) && lightEnough) return file
+  return fileToJpeg(file)
 }
 
 async function loadThreads() {
@@ -148,15 +236,71 @@ async function loadMessages(silent = false) {
   }
 }
 
-function pickFiles(ev: Event) {
+async function pickFiles(ev: Event) {
   const input = ev.target as HTMLInputElement
   const list = Array.from(input.files || [])
-  files.value = [...files.value, ...list].slice(0, 8)
   input.value = ''
+  const room = MAX_PHOTOS - photos.value.length
+  if (room <= 0) {
+    toast.add({ title: 'Лимит', description: `Максимум ${MAX_PHOTOS} фото`, tone: 'warning' })
+    return
+  }
+
+  for (const file of list.slice(0, room)) {
+    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    const previewUrl = URL.createObjectURL(file)
+    const pending: PendingPhoto = {
+      id,
+      file: null,
+      previewUrl,
+      name: file.name,
+      status: 'processing'
+    }
+    photos.value.push(pending)
+    try {
+      const prepared = await preparePhoto(file)
+      const i = photos.value.findIndex(p => p.id === id)
+      if (i < 0) {
+        URL.revokeObjectURL(previewUrl)
+        continue
+      }
+      revokePreview(photos.value[i])
+      photos.value[i] = {
+        id,
+        file: prepared,
+        previewUrl: URL.createObjectURL(prepared),
+        name: prepared.name,
+        status: 'ready'
+      }
+    } catch {
+      const i = photos.value.findIndex(p => p.id === id)
+      if (i >= 0) {
+        photos.value[i] = {
+          ...photos.value[i],
+          file: null,
+          status: 'error',
+          error: 'не удалось обработать'
+        }
+      }
+      toast.add({
+        title: 'Фото',
+        description: 'Не принялось. Попробуй ещё раз или выбери JPEG.',
+        tone: 'error'
+      })
+    }
+  }
 }
 
-function removeFile(idx: number) {
-  files.value.splice(idx, 1)
+function removePhoto(id: string) {
+  const i = photos.value.findIndex(p => p.id === id)
+  if (i < 0) return
+  revokePreview(photos.value[i])
+  photos.value.splice(i, 1)
+}
+
+function clearPhotos() {
+  for (const p of photos.value) revokePreview(p)
+  photos.value = []
 }
 
 async function ensureMemberThread(): Promise<string | null> {
@@ -176,8 +320,13 @@ async function ensureMemberThread(): Promise<string | null> {
 }
 
 async function send() {
+  if (sending.value) return
   const bodyText = text.value.trim()
-  if (!bodyText && !files.value.length) return
+  if (!bodyText && !readyPhotos.value.length) return
+  if (photosBusy.value) {
+    toast.add({ title: 'Подожди', description: 'Фото ещё обрабатывается', tone: 'warning' })
+    return
+  }
   sending.value = true
   try {
     const tid = await ensureMemberThread()
@@ -185,7 +334,9 @@ async function send() {
 
     const fd = new FormData()
     if (bodyText) fd.append('text', bodyText)
-    for (const f of files.value) fd.append('files', f)
+    for (const p of readyPhotos.value) {
+      if (p.file) fd.append('files', p.file, p.file.name)
+    }
     const res = await apiFetch(`/api/site-chats/${tid}/messages`, {
       method: 'POST',
       body: fd
@@ -196,7 +347,7 @@ async function send() {
       return
     }
     text.value = ''
-    files.value = []
+    clearPhotos()
     await loadThreads()
     await loadMessages(true)
     await scrollBottom()
@@ -265,15 +416,19 @@ onMounted(async () => {
 
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
+  clearPhotos()
 })
 </script>
 
 <template>
-  <PageShell :title="pageTitle">
-    <div class="flex h-[calc(100svh-3.5rem)] min-h-0 flex-col lg:flex-row">
+  <PageShell
+    :title="pageTitle"
+    flush
+  >
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
       <aside
         v-if="isAdminView"
-        class="flex max-h-48 shrink-0 flex-col border-b border-[var(--desk-line)] lg:max-h-none lg:w-72 lg:border-b-0 lg:border-r"
+        class="flex max-h-40 shrink-0 flex-col border-b border-[var(--desk-line)] lg:max-h-none lg:w-72 lg:border-b-0 lg:border-r"
       >
         <div class="px-3 py-2 text-[11px] uppercase tracking-[0.12em] text-[var(--desk-muted)]">
           Чаты {{ loadingThreads ? '…' : `(${threads.length})` }}
@@ -295,7 +450,7 @@ onUnmounted(() => {
               >{{ t.openCount }}</span>
             </span>
             <span class="truncate text-[11px] text-[var(--desk-muted)]">
-              {{ t.lastPreview?.hasImages && !t.lastPreview?.text ? '📷 фото' : (t.lastPreview?.text || 'нет сообщений') }}
+              {{ t.lastPreview?.hasImages && !t.lastPreview?.text ? 'фото' : (t.lastPreview?.text || 'нет сообщений') }}
             </span>
           </button>
           <p
@@ -310,7 +465,7 @@ onUnmounted(() => {
       <section class="flex min-h-0 min-w-0 flex-1 flex-col">
         <div
           ref="scroller"
-          class="min-h-0 flex-1 space-y-3 overflow-auto px-4 py-4 sm:px-5"
+          class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5"
         >
           <p
             v-if="loadingMessages"
@@ -392,60 +547,88 @@ onUnmounted(() => {
         </div>
 
         <form
-          class="shrink-0 border-t border-[var(--desk-line)] bg-[var(--desk-elevated)]/60 px-3 py-3 sm:px-4"
+          class="site-chat-composer shrink-0 border-t border-[var(--desk-line)] bg-[var(--desk-elevated)]/90 px-3 pt-3 backdrop-blur-md sm:px-4"
           @submit.prevent="send"
         >
           <div
-            v-if="files.length"
-            class="mb-2 flex flex-wrap gap-2"
+            v-if="photos.length"
+            class="mb-3 flex gap-2 overflow-x-auto pb-1"
           >
-            <span
-              v-for="(f, i) in files"
-              :key="i"
-              class="inline-flex items-center gap-1 rounded-lg bg-[var(--desk-shell)] px-2 py-1 text-[11px] ring-1 ring-[var(--desk-line)]"
+            <div
+              v-for="p in photos"
+              :key="p.id"
+              class="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl ring-1 ring-[var(--desk-line)]"
             >
-              <Paperclip class="size-3" />
-              <span class="max-w-[8rem] truncate">{{ f.name }}</span>
+              <img
+                :src="p.previewUrl"
+                alt=""
+                class="h-full w-full object-cover"
+              >
+              <span
+                class="absolute inset-x-0 bottom-0 px-1 py-0.5 text-center text-[10px] font-semibold"
+                :class="p.status === 'ready'
+                  ? 'bg-emerald-600/85 text-white'
+                  : p.status === 'error'
+                    ? 'bg-ember-600/90 text-white'
+                    : 'bg-black/65 text-white'"
+              >
+                <template v-if="p.status === 'ready'">готово</template>
+                <template v-else-if="p.status === 'error'">ошибка</template>
+                <template v-else>…</template>
+              </span>
               <button
                 type="button"
-                class="text-[var(--desk-muted)] hover:text-[var(--desk-ink)]"
-                @click="removeFile(i)"
-              >×</button>
-            </span>
+                class="absolute right-1 top-1 grid size-7 place-items-center rounded-full bg-black/55 text-white"
+                aria-label="Убрать фото"
+                @click="removePhoto(p.id)"
+              >
+                <X class="size-3.5" />
+              </button>
+            </div>
           </div>
-          <div class="flex items-end gap-2">
-            <input
-              ref="fileInput"
-              type="file"
-              accept="image/jpeg,image/png,image/webp,image/gif"
-              multiple
-              class="hidden"
-              @change="pickFiles"
-            >
+
+          <input
+            ref="fileInput"
+            type="file"
+            accept="image/*,image/jpeg,image/png,image/webp,image/gif,.jpg,.jpeg,.png,.webp,.gif"
+            multiple
+            class="hidden"
+            @change="pickFiles"
+          >
+
+          <textarea
+            v-model="text"
+            rows="2"
+            class="mb-3 min-h-12 w-full resize-none rounded-xl border border-[var(--desk-line)] bg-[var(--desk-shell)] px-3 py-3 text-base text-[var(--desk-ink)] outline-none focus:border-moss-500/50"
+            :placeholder="isMember ? 'Сообщение…' : 'Ответ…'"
+            :disabled="!canCompose || sending"
+            @keydown.enter.exact.prevent="send"
+          />
+
+          <div class="flex items-stretch gap-2">
             <button
               type="button"
-              class="btn btn-ghost btn-sm"
+              class="btn btn-outline inline-flex min-h-12 min-w-12 shrink-0 items-center justify-center"
               aria-label="Прикрепить фото"
-              :disabled="!canCompose || sending"
+              :disabled="!canCompose || sending || photos.length >= MAX_PHOTOS"
               @click="fileInput?.click()"
             >
-              <ImagePlus class="size-4" />
+              <ImagePlus class="size-5" />
             </button>
-            <textarea
-              v-model="text"
-              rows="2"
-              class="field min-h-[2.75rem] flex-1 resize-none"
-              :placeholder="isMember ? 'Сообщение на Единый Сайт…' : 'Ответ группе…'"
-              :disabled="!canCompose || sending"
-              @keydown.enter.exact.prevent="send"
-            />
             <button
               type="submit"
-              class="btn btn-primary btn-sm"
-              :disabled="!canCompose || sending || (!text.trim() && !files.length)"
+              class="btn btn-primary min-h-12 flex-1 gap-2 text-base"
+              :disabled="!canSend"
             >
-              <Send class="size-3.5" />
-              {{ sending ? '…' : 'Отправить' }}
+              <Loader2
+                v-if="sending || photosBusy"
+                class="size-5 animate-spin"
+              />
+              <Send
+                v-else
+                class="size-5"
+              />
+              {{ sending ? 'Отправляю…' : photosBusy ? 'Фото…' : 'Отправить' }}
             </button>
           </div>
         </form>
@@ -453,3 +636,9 @@ onUnmounted(() => {
     </div>
   </PageShell>
 </template>
+
+<style scoped>
+.site-chat-composer {
+  padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+</style>

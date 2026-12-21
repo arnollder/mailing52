@@ -395,14 +395,6 @@ onUnmounted(() => {
       >
         Обновить
       </button>
-      <button
-        type="button"
-        class="btn btn-primary btn-sm gap-1.5"
-        @click="openCreate"
-      >
-        <Upload class="size-3.5" />
-        <span class="hidden sm:inline">Загрузить</span>
-      </button>
     </template>
 
     <div class="desk-page-enter mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 sm:p-6">
@@ -413,21 +405,31 @@ onUnmounted(() => {
         FLYER_DRY_RUN — в чаты не уходит
       </p>
 
-      <p
-        v-if="loading && !flyers.length"
-        class="text-sm text-[var(--desk-muted)]"
-      >
-        Загружаю…
-      </p>
-      <p
-        v-else-if="!flyers.length"
-        class="text-sm text-[var(--desk-muted)]"
-      >
-        Пока пусто.
-      </p>
+      <div class="flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          class="btn btn-primary gap-1.5"
+          @click="openCreate"
+        >
+          <Upload class="size-4" />
+          Загрузить
+        </button>
+        <p
+          v-if="!loading && !flyers.length"
+          class="text-sm text-[var(--desk-muted)]"
+        >
+          Пока пусто.
+        </p>
+        <p
+          v-else-if="loading && !flyers.length"
+          class="text-sm text-[var(--desk-muted)]"
+        >
+          Загружаю…
+        </p>
+      </div>
 
       <div
-        v-else
+        v-if="flyers.length"
         class="desk-surface overflow-hidden rounded-2xl"
       >
         <div class="hidden border-b border-[var(--desk-line)] px-4 py-2 text-[11px] uppercase tracking-[0.12em] text-[var(--desk-muted)] sm:grid sm:grid-cols-[7rem_1fr_6.5rem_5.5rem_7rem_4.5rem] sm:gap-3">

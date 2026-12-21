@@ -7,9 +7,13 @@ import PushToggle from '@/components/PushToggle.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
 import { useAuth } from '@/composables/useAuth'
 
-defineProps<{
+withDefaults(defineProps<{
   title: string
-}>()
+  /** Контент сам скроллится (чат) — без внешнего overflow */
+  flush?: boolean
+}>(), {
+  flush: false
+})
 
 const openSidebar = inject<() => void>('openSidebar', () => {})
 const router = useRouter()
@@ -66,7 +70,10 @@ function onLogout() {
     >
       <slot name="toolbar" />
     </div>
-    <div class="min-h-0 min-w-0 flex-1 overflow-auto">
+    <div
+      class="min-h-0 min-w-0 flex-1"
+      :class="flush ? 'flex flex-col overflow-hidden' : 'overflow-auto'"
+    >
       <slot />
     </div>
   </div>
