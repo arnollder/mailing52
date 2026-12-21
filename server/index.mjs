@@ -840,7 +840,9 @@ const server = createServer(async (req, res) => {
         caption: fields.caption || '',
         place: fields.place || '',
         type: fields.type || 'other',
-        channels: parseChannelsField(fields.channels),
+        channels: principal.role === 'member'
+          ? ['telegram', 'max', 'whatsapp']
+          : parseChannelsField(fields.channels),
         file,
         orgId: principal.orgId,
         orgLabel: principal.label,
@@ -941,7 +943,9 @@ const server = createServer(async (req, res) => {
           caption: fields.caption,
           place: fields.place,
           type: fields.type,
-          channels: fields.channels !== undefined ? parseChannelsField(fields.channels) : undefined,
+          channels: principal.role === 'member'
+            ? ['telegram', 'max', 'whatsapp']
+            : (fields.channels !== undefined ? parseChannelsField(fields.channels) : undefined),
           file,
           resubmitStatus: existing.status === 'rejected'
             ? (canMail(principal.role) ? 'scheduled' : 'pending')

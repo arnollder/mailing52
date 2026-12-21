@@ -38,7 +38,8 @@ function publicFlyer(f) {
   return {
     ...f,
     hasImage: Boolean(f.imagePath),
-    imageUrl: f.imagePath ? `/api/flyers/${f.id}/image` : null
+    imageUrl: f.imagePath ? `/api/flyers/${f.id}/image` : null,
+    pendingManual: pendingChannels(f, 'manual', flyerDryRunEnabled())
   }
 }
 
@@ -105,6 +106,45 @@ function windowConsumed(flyer, key, dryRun) {
   if (!v) return false
   if (typeof v === 'object' && v.dryRun) return Boolean(dryRun)
   return true
+}
+
+function channelSettled(result, dryRun) {
+  if (!result?.ok) return false
+  if (result.dryRun && !dryRun) return false
+  return true
+}
+
+function markIsLive(v) {
+  return Boolean(v) && !(typeof v === 'object' && v.dryRun)
+}
+
+function markIsDry(v) {
+  return Boolean(v && typeof v === 'object' && v.dryRun)
+}
+
+function manualMarks(flyer) {
+  const marks = flyer.sentWindows?.manual
+  return Array.isArray(marks) ? marks : []
+}
+
+/**
+ * Каналы, которые ещё нужно слать в это окно.
+ * Старые флаеры без sendResults: закрытое окно = всё уже ушло.
+ */
+function pendingChannels(flyer, window, dryRun) {
+  const channels = flyer.channels || []
+  const prev = flyer.sendResults?.[window]
+  if (prev && typeof prev === 'object' && Object.keys(prev).length) {
+    return channels.filter(c => !channelSettled(prev[c], dryRun))
+  }
+  if (window === 'manual') {
+    const marks = manualMarks(flyer)
+    if (marks.some(markIsLive)) return []
+    if (dryRun && marks.some(markIsDry)) return []
+    return [...channels]
+  }
+  if (windowConsumed(flyer, window, dryRun)) return []
+  return [...channels]
 }
 
 export function flyerDryRunEnabled() {
@@ -223,6 +263,7 @@ export function createFlyer(input) {
     moderation: null,
     imagePath,
     sentWindows: {},
+    sendResults: {},
     createdAt: now,
     updatedAt: now
   }
@@ -390,6 +431,18 @@ export async function sendFlyerById(id, window, sendFn, opts = {}) {
   if (flyer.status === 'pending') {
     throw Object.assign(new Error('флаер ещё на модерации'), { status: 400 })
   }
+  if (flyer.status === 'sent') {
+    throw Object.assign(new Error('флаер уже отправлен'), { status: 400 })
+  }
+  if (String(flyer.eventDate || '') < moscowNow().ymd) {
+    throw Object.assign(new Error('дата события уже прошла'), { status: 400 })
+  }
+
+  const dryRun = Boolean(opts.dryRun)
+  const pending = pendingChannels(flyer, window, dryRun)
+  if (!pending.length) {
+    throw Object.assign(new Error('флаер уже отправлен'), { status: 400 })
+  }
 
   const text = buildFlyerCaption(window, flyer)
   const imageAbs = resolveFlyerImagePath(flyer)
@@ -399,23 +452,30 @@ export async function sendFlyerById(id, window, sendFn, opts = {}) {
     throw Object.assign(new Error('нечего отправлять'), { status: 400 })
   }
 
-  const dryRun = Boolean(opts.dryRun)
-  let results
+  let attempt
   if (dryRun) {
-    results = Object.fromEntries(
-      flyer.channels.map(c => [c, { ok: true, dryRun: true }])
+    attempt = Object.fromEntries(
+      pending.map(c => [c, { ok: true, dryRun: true }])
     )
   } else {
-    results = await sendFn({
+    attempt = await sendFn({
       text,
       imagePath,
-      channels: flyer.channels
-    })
+      channels: pending
+    }) || {}
+    for (const c of pending) {
+      if (!attempt[c]) attempt[c] = { ok: false, error: 'нет результата' }
+    }
   }
 
-  const anyOk = Object.values(results).some(r => r?.ok)
-  const allOk = flyer.channels.every(c => results[c]?.ok)
+  const merged = { ...(flyer.sendResults?.[window] || {}), ...attempt }
+  const results = Object.fromEntries(
+    flyer.channels.map(c => [c, merged[c] || attempt[c] || { ok: false, error: 'нет результата' }])
+  )
+  const anyOk = Object.values(attempt).some(r => r?.ok)
+  const allOk = flyer.channels.every(c => channelSettled(merged[c], dryRun))
   const sentWindows = { ...(flyer.sentWindows || {}) }
+  const sendResults = { ...(flyer.sendResults || {}), [window]: merged }
   const nowIso = new Date().toISOString()
 
   // Автоокна: помечаем только allOk (или dry-run allOk). Partial — без метки, чтобы можно было дожать.
@@ -433,6 +493,7 @@ export async function sendFlyerById(id, window, sendFn, opts = {}) {
   list[i] = {
     ...flyer,
     sentWindows,
+    sendResults,
     status,
     updatedAt: nowIso
   }
@@ -466,6 +527,7 @@ export async function processFlyerWindows(sendFn, opts = {}) {
     const key = windowKeyForDays(days)
     if (!key) continue
     if (windowConsumed(f, key, dryRun)) continue
+    if (!pendingChannels(f, key, dryRun).length) continue
     due.push({ id: f.id, window: key, days, title: f.title })
   }
 

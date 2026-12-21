@@ -48,8 +48,8 @@ function onLogout() {
         >{{ me.label }}</span>
         <div class="hidden sm:contents">
           <InstallAppButton />
-          <PushToggle />
         </div>
+        <PushToggle />
         <ThemeToggle />
         <button
           type="button"

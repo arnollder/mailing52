@@ -217,7 +217,7 @@ body,
   background: var(--desk-elevated);
   color: var(--desk-ink);
   padding: 0.55rem 0.75rem;
-  font-size: 0.875rem;
+  font-size: 1rem;
   outline: none;
 }
 

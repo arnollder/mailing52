@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
-import { apiFetch } from '@/composables/useAuth'
+import { apiFetch, useAuth } from '@/composables/useAuth'
 import { CalendarDays, Megaphone, Radio, Upload } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { statusClass, statusLabel, useChannels } from '@/composables/useChannels'
-import { channelMeta, groups, urgentHistory } from '@/data/mock'
+import { flyerCountLabel, moscowYmd } from '@/utils/moscow'
+import { channelMeta, type Channel } from '@/data/mock'
 
 type FlyerBrief = {
   id: string
@@ -14,30 +15,75 @@ type FlyerBrief = {
   status: string
 }
 
-const liveFlyers = ref<FlyerBrief[]>([])
+type UrgentBrief = {
+  id: string
+  text: string
+  channels: Channel[]
+  status: string
+  createdAt?: string
+}
 
-const upcoming = computed(() =>
-  liveFlyers.value
-    .filter(f => f.status === 'scheduled')
+const flyerStatusLabel: Record<string, string> = {
+  pending: 'на модерации',
+  scheduled: 'в очереди'
+}
+
+const liveFlyers = ref<FlyerBrief[]>([])
+const lastUrgent = ref<UrgentBrief | null>(null)
+const { isOperator } = useAuth()
+
+const upcoming = computed(() => {
+  const today = moscowYmd()
+  return liveFlyers.value
+    .filter(f => (f.status === 'pending' || f.status === 'scheduled') && f.eventDate >= today)
     .slice()
     .sort((a, b) => a.eventDate.localeCompare(b.eventDate))
-    .slice(0, 3)
+    .slice(0, 5)
     .map(f => ({
+      id: f.id,
       title: f.title,
       when: f.eventDate,
-      place: f.place || '—'
+      place: f.place || '—',
+      status: f.status
     }))
-)
+})
 
-const flyerInWork = computed(() => liveFlyers.value.filter(f => f.status === 'scheduled').length)
+const flyerInWork = computed(() => {
+  const today = moscowYmd()
+  return liveFlyers.value.filter(f =>
+    (f.status === 'pending' || f.status === 'scheduled') && f.eventDate >= today
+  ).length
+})
 const { channels, onlineCount } = useChannels()
 const channelTotal = computed(() => channels.value.length || 3)
 
+function formatWhen(iso?: string) {
+  if (!iso) return ''
+  try {
+    return new Date(iso).toLocaleString('ru-RU', {
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit'
+    })
+  } catch {
+    return iso
+  }
+}
+
 onMounted(async () => {
   try {
-    const res = await apiFetch('/api/flyers')
-    const data = await res.json().catch(() => ({})) as { ok?: boolean, flyers?: FlyerBrief[] }
-    if (res.ok && data.ok) liveFlyers.value = data.flyers || []
+    const [flyersRes, urgentRes] = await Promise.all([
+      apiFetch('/api/flyers'),
+      apiFetch('/api/urgent')
+    ])
+    const flyersData = await flyersRes.json().catch(() => ({})) as { ok?: boolean, flyers?: FlyerBrief[] }
+    if (flyersRes.ok && flyersData.ok) liveFlyers.value = flyersData.flyers || []
+
+    const urgentData = await urgentRes.json().catch(() => ({})) as { ok?: boolean, items?: UrgentBrief[] }
+    if (urgentRes.ok && urgentData.ok) {
+      lastUrgent.value = (urgentData.items || []).find(i => i.status === 'sent') || null
+    }
   } catch { /* ignore */ }
 })
 </script>
@@ -51,9 +97,7 @@ onMounted(async () => {
           {{ onlineCount }}/{{ channelTotal }}
         </span>
         <span>·</span>
-        <span>{{ groups.length }} групп</span>
-        <span>·</span>
-        <span>{{ flyerInWork }} флаера</span>
+        <span>{{ flyerCountLabel(flyerInWork) }}</span>
       </div>
       <RouterLink
         to="/urgent"
@@ -75,6 +119,7 @@ onMounted(async () => {
         </h2>
         <div class="mt-5 flex flex-wrap gap-2">
           <RouterLink
+            v-if="isOperator"
             to="/schedule"
             class="btn btn-primary"
           >
@@ -89,6 +134,7 @@ onMounted(async () => {
             Загрузить флаер
           </RouterLink>
           <RouterLink
+            v-if="isOperator"
             to="/channels"
             class="btn btn-ghost"
           >
@@ -117,7 +163,7 @@ onMounted(async () => {
           >
             <li
               v-for="item in upcoming"
-              :key="item.title + item.when"
+              :key="item.id"
               class="flex gap-3 rounded-xl bg-[var(--desk-elevated)]/80 px-3.5 py-3 ring-1 ring-[var(--desk-line)]"
             >
               <span class="mt-1.5 size-2 shrink-0 rounded-full bg-moss-500/80" />
@@ -127,6 +173,7 @@ onMounted(async () => {
                 </p>
                 <p class="mt-0.5 text-xs text-[var(--desk-muted)]">
                   {{ item.when }} · {{ item.place }}
+                  · {{ flyerStatusLabel[item.status] || item.status }}
                 </p>
               </div>
             </li>
@@ -146,6 +193,7 @@ onMounted(async () => {
                 Каналы
               </h3>
               <RouterLink
+                v-if="isOperator"
                 to="/channels"
                 class="text-xs text-moss-400 hover:underline"
               >
@@ -177,7 +225,7 @@ onMounted(async () => {
           </div>
 
           <div
-            v-if="urgentHistory[0]"
+            v-if="lastUrgent"
             class="rounded-2xl border border-ember-500/30 bg-ember-500/10 px-4 py-3.5"
           >
             <div class="mb-1.5 flex items-center gap-2">
@@ -186,19 +234,19 @@ onMounted(async () => {
                 Последнее срочное
               </span>
               <span class="ms-auto text-[11px] text-[var(--desk-muted)]">
-                {{ urgentHistory[0].createdAt }}
+                {{ formatWhen(lastUrgent.createdAt) }}
               </span>
             </div>
             <p class="text-sm leading-snug">
-              {{ urgentHistory[0].text }}
+              {{ lastUrgent.text }}
             </p>
             <div class="mt-2.5 flex flex-wrap gap-1">
               <span
-                v-for="c in urgentHistory[0].channels"
+                v-for="c in lastUrgent.channels"
                 :key="c"
                 class="badge"
               >
-                {{ channelMeta[c].label }}
+                {{ channelMeta[c]?.label || c }}
               </span>
             </div>
           </div>

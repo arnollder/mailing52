@@ -4,6 +4,7 @@ import { ImagePlus, Pencil, Send, Trash2, Upload, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { useToast } from '@/composables/useToast'
 import { apiFetch, useAuth } from '@/composables/useAuth'
+import { moscowYmd } from '@/utils/moscow'
 import { channelMeta, type Channel } from '@/data/mock'
 
 type FlyerApi = {
@@ -31,10 +32,12 @@ type FlyerApi = {
     d0?: string | { at?: string, dryRun?: boolean }
     manual?: Array<string | { at?: string, dryRun?: boolean }>
   }
+  sendResults?: Partial<Record<'d7' | 'd3' | 'd0' | 'manual', Record<string, { ok?: boolean, dryRun?: boolean }>>>
+  pendingManual?: Channel[]
 }
 
 const toast = useToast()
-const { isOperator, authedImageUrl } = useAuth()
+const { isOperator, isMember, authedImageUrl } = useAuth()
 const createOpen = ref(false)
 const editingId = ref<string | null>(null)
 const editingHasImage = ref(false)
@@ -79,19 +82,12 @@ function flyerStatusTone(status: string): FlyerStatusTone {
   return 'muted'
 }
 
-const flyerStatusTextClass: Record<FlyerStatusTone, string> = {
-  ok: 'text-moss-600 dark:text-moss-400',
-  wait: 'text-amber-600 dark:text-amber-300',
-  bad: 'text-red-600 dark:text-red-400',
-  muted: 'text-[var(--desk-muted)]'
-}
-
-/** ! — иначе глобальный .badge перебивает bg/color */
-const flyerStatusBadgeClass: Record<FlyerStatusTone, string> = {
-  ok: '!border-moss-400/50 !bg-moss-500/35 !text-moss-50',
-  wait: '!border-amber-400/50 !bg-amber-500/40 !text-amber-50',
-  bad: '!border-red-400/50 !bg-red-500/40 !text-red-50',
-  muted: '!border-[var(--desk-line)] !bg-black/45 !text-white/90'
+/** Маркер статуса — заливка, не просто цвет текста */
+const flyerStatusPillClass: Record<FlyerStatusTone, string> = {
+  ok: 'bg-moss-500 text-white',
+  wait: 'bg-amber-500 text-white',
+  bad: 'bg-red-600 text-white',
+  muted: 'bg-[var(--desk-muted)] text-white'
 }
 
 const channelShort: Record<Channel, string> = {
@@ -120,8 +116,35 @@ const canSave = computed(() => {
   const hasMedia = Boolean(files.value)
     || form.caption.trim().length > 0
     || (Boolean(editingId.value) && editingHasImage.value)
-  return Boolean(form.title.trim() && form.eventDate && form.channels.length && hasMedia)
+  const channelsOk = isMember.value || form.channels.length > 0
+  return Boolean(form.title.trim() && form.eventDate && channelsOk && hasMedia)
 })
+
+function pendingManualChannels(f: FlyerApi) {
+  return Array.isArray(f.pendingManual) ? f.pendingManual : f.channels
+}
+
+function canForceSend(f: FlyerApi) {
+  return isOperator.value
+    && f.status === 'scheduled'
+    && String(f.eventDate || '') >= moscowYmd()
+    && pendingManualChannels(f).length > 0
+}
+
+function sendLabel(f: FlyerApi) {
+  if (sendingId.value === f.id) return 'Отправка…'
+  return pendingManualChannels(f).length < f.channels.length ? 'Дослать' : 'Отправить'
+}
+
+function flyerStatusText(f: FlyerApi) {
+  if (f.status === 'scheduled' && String(f.eventDate || '') < moscowYmd()) return 'дата прошла'
+  return statusLabel[f.status] || f.status
+}
+
+function flyerTone(f: FlyerApi): FlyerStatusTone {
+  if (f.status === 'scheduled' && String(f.eventDate || '') < moscowYmd()) return 'muted'
+  return flyerStatusTone(f.status)
+}
 
 function windowState(f: FlyerApi, key: 'd7' | 'd3' | 'd0') {
   const v = f.sentWindows?.[key]
@@ -298,7 +321,7 @@ async function publish() {
     fd.append('caption', form.caption.trim())
     fd.append('place', form.place.trim())
     fd.append('type', 'other')
-    fd.append('channels', JSON.stringify(form.channels))
+    fd.append('channels', JSON.stringify(isMember.value ? allChannels : form.channels))
     if (files.value) fd.append('file', files.value)
 
     const isEdit = Boolean(editingId.value)
@@ -338,6 +361,7 @@ async function publish() {
 }
 
 async function sendNow(f: FlyerApi) {
+  if (!canForceSend(f)) return
   sendingId.value = f.id
   try {
     const res = await apiFetch(`/api/flyers/${f.id}/send`, { method: 'POST' })
@@ -493,7 +517,7 @@ onUnmounted(() => {
         v-if="flyers.length"
         class="desk-surface overflow-hidden rounded-2xl"
       >
-        <div class="hidden border-b border-[var(--desk-line)] px-4 py-2 text-[11px] uppercase tracking-[0.12em] text-[var(--desk-muted)] sm:grid sm:grid-cols-[7rem_1fr_5.5rem_7rem_4.5rem] sm:gap-3">
+        <div class="hidden border-b border-[var(--desk-line)] px-4 py-2 text-[11px] uppercase tracking-[0.12em] text-[var(--desk-muted)] sm:grid sm:grid-cols-[7rem_1fr_7rem_7rem_4.5rem] sm:gap-3">
           <span>Дата</span>
           <span>Название</span>
           <span>Статус</span>
@@ -510,7 +534,7 @@ onUnmounted(() => {
               class="flyer-row w-full px-4 py-3 text-left transition-colors hover:bg-[var(--desk-hover)]"
               @click="openDetail(flyer)"
             >
-              <div class="grid gap-1 sm:grid-cols-[7rem_1fr_5.5rem_7rem_4.5rem] sm:items-center sm:gap-3">
+              <div class="grid gap-1 sm:grid-cols-[7rem_1fr_7rem_7rem_4.5rem] sm:items-center sm:gap-3">
                 <span class="text-sm font-medium tabular-nums">
                   {{ formatDate(flyer.eventDate) }}
                 </span>
@@ -527,10 +551,10 @@ onUnmounted(() => {
                 </span>
                 <span class="min-w-0">
                   <span
-                    class="block text-xs font-semibold sm:text-sm"
-                    :class="flyerStatusTextClass[flyerStatusTone(flyer.status)]"
+                    class="inline-flex max-w-full rounded-md px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide"
+                    :class="flyerStatusPillClass[flyerTone(flyer)]"
                   >
-                    {{ statusLabel[flyer.status] || flyer.status }}
+                    {{ flyerStatusText(flyer) }}
                   </span>
                   <span
                     v-if="flyer.status === 'rejected' && flyer.moderation?.note"
@@ -586,17 +610,15 @@ onUnmounted(() => {
             >
               Без картинки · только текст
             </div>
-            <div class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent p-3">
-              <span
-                class="badge flyer-badge font-semibold"
-                :class="flyerStatusBadgeClass[flyerStatusTone(detail.status)]"
-              >
-                {{ statusLabel[detail.status] || detail.status }}
-              </span>
-            </div>
           </div>
 
           <div class="flex flex-col gap-2 p-4">
+            <span
+              class="inline-flex w-fit rounded-md px-2.5 py-1 text-xs font-bold uppercase tracking-wide"
+              :class="flyerStatusPillClass[flyerTone(detail)]"
+            >
+              {{ flyerStatusText(detail) }}
+            </span>
             <p class="text-sm text-[var(--desk-muted)]">
               {{ formatDate(detail.eventDate) }}
               <span v-if="detail.place"> · {{ detail.place }}</span>
@@ -651,7 +673,7 @@ onUnmounted(() => {
           <textarea
             v-model="rejectNote"
             rows="3"
-            class="field mb-3 w-full resize-none text-sm"
+            class="textarea mb-3 resize-none"
             placeholder="Что исправить группе…"
             :disabled="moderating"
           />
@@ -715,14 +737,14 @@ onUnmounted(() => {
             </button>
           </template>
           <button
-            v-if="isOperator"
+            v-if="canForceSend(detail)"
             type="button"
             class="btn btn-primary btn-sm gap-1.5"
-            :disabled="detail.status === 'cancelled' || detail.status === 'pending' || detail.status === 'rejected' || sendingId === detail.id"
+            :disabled="sendingId === detail.id"
             @click="sendNow(detail)"
           >
             <Send class="size-3.5 shrink-0" />
-            <span>{{ sendingId === detail.id ? 'Отправка…' : 'Отправить' }}</span>
+            <span>{{ sendLabel(detail) }}</span>
           </button>
         </div>
       </aside>
@@ -830,7 +852,10 @@ onUnmounted(() => {
             />
           </label>
 
-          <div class="field">
+          <div
+            v-if="isOperator"
+            class="field"
+          >
             <span class="field-label">Каналы *</span>
             <div class="flex flex-col gap-2">
               <label
