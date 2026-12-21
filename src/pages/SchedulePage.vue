@@ -224,19 +224,15 @@ onMounted(() => {
           v-if="dryRunActive"
           class="mb-3 rounded-xl bg-warning/15 px-3 py-2 text-xs font-medium text-warning ring-1 ring-warning/40"
         >
-          SCHEDULE_DRY_RUN — в чаты ничего не уходит, только превью/статус.
+          SCHEDULE_DRY_RUN — в чаты не уходит
         </p>
         <p class="text-sm font-medium">
-          Утро 06:00 (Москва): медитация + расписание — два сообщения
-        </p>
-        <p class="mt-1 text-sm text-[var(--desk-muted)]">
-          Медитация и собрания с na-russia.org · ссылки групп на аннн.рф (имя кликабельно в TG/MAX).
-          Кнопка шлёт оба сообщения сразу.
+          Утро 06:00 · медитация + расписание
         </p>
         <p class="mt-2 text-xs text-[var(--desk-muted)]">
           Последний запуск: {{ statusLine }}
-          <span v-if="dayName"> · день: {{ dayName }}</span>
-          <span v-if="count"> · {{ count }} собраний</span>
+          <span v-if="dayName"> · {{ dayName }}</span>
+          <span v-if="count"> · {{ count }} собр.</span>
           <span v-if="source"> · {{ source }}</span>
         </p>
         <p

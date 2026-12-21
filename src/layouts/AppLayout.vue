@@ -41,9 +41,9 @@ const items = computed(() => {
 const channelTotal = computed(() => channels.value.length || 3)
 
 const footerHint = computed(() => {
-  if (isSiteAdmin.value) return 'чат с группами · админ сайта'
-  if (isOperator.value) return `${onlineCount.value} из ${channelTotal.value} каналов`
-  return 'участник · предложения на модерацию'
+  if (isSiteAdmin.value) return 'админ сайта'
+  if (isOperator.value) return `${onlineCount.value} / ${channelTotal.value}`
+  return 'участник'
 })
 
 function isActive(path: string) {

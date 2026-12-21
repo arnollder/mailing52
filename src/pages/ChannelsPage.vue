@@ -13,25 +13,15 @@ const { channels, loading, error, onlineCount, refresh } = useChannels()
 <template>
   <PageShell title="Каналы">
     <div class="desk-page-enter mx-auto flex w-full min-w-0 max-w-5xl flex-col gap-6 p-4 sm:p-6">
-      <div class="desk-surface-soft flex flex-wrap items-start justify-between gap-3 rounded-2xl px-5 py-4">
-        <div>
-          <p class="text-sm font-medium">
-            Одна рассылка на всю местность М52
-          </p>
-          <p class="mt-1 text-sm leading-relaxed text-[var(--desk-muted)]">
-            Три канала — по одному общему чату. Статусы с API, секреты только в `.env` на сервере.
-          </p>
-          <p class="mt-2 text-xs text-[var(--desk-muted)]">
-            Онлайн: <span class="text-moss-400">{{ onlineCount }}</span> / {{ channels.length || 3 }}
-            <span v-if="loading"> · обновляю…</span>
-          </p>
-          <p
+      <div class="desk-surface-soft flex flex-wrap items-center justify-between gap-3 rounded-2xl px-5 py-4">
+        <p class="text-xs text-[var(--desk-muted)]">
+          Онлайн: <span class="text-moss-400">{{ onlineCount }}</span> / {{ channels.length || 3 }}
+          <span v-if="loading"> · обновляю…</span>
+          <span
             v-if="error"
-            class="mt-2 text-xs text-ember-400"
-          >
-            API: {{ error }}
-          </p>
-        </div>
+            class="ms-2 text-ember-400"
+          >API: {{ error }}</span>
+        </p>
         <button
           type="button"
           class="btn btn-ghost btn-sm"
@@ -68,11 +58,11 @@ const { channels, loading, error, onlineCount, refresh } = useChannels()
                   {{ statusLabel(ch.status) }}
                 </span>
               </div>
-              <p class="mt-0.5 truncate text-[11px] text-[var(--desk-muted)]">
+              <p
+                v-if="ch.title"
+                class="mt-0.5 truncate text-[11px] text-[var(--desk-muted)]"
+              >
                 {{ ch.title }}
-              </p>
-              <p class="truncate text-[11px] text-[var(--desk-muted)]">
-                {{ ch.hint }}
               </p>
             </div>
           </div>
@@ -155,33 +145,6 @@ const { channels, loading, error, onlineCount, refresh } = useChannels()
       >
         Каналов пока нет в ответе API.
       </p>
-
-      <section>
-        <h2 class="font-display mb-3 text-sm font-semibold">
-          Что нужно для подключения
-        </h2>
-        <div class="grid min-w-0 grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
-          <div
-            v-for="ch in channels"
-            :key="`need-${ch.id}`"
-            class="desk-surface min-w-0 overflow-hidden rounded-2xl p-4"
-          >
-            <h3 class="mb-2 text-sm font-semibold text-moss-400">
-              {{ ch.name }}
-            </h3>
-            <ul class="flex flex-col gap-1.5">
-              <li
-                v-for="item in ch.needs"
-                :key="item"
-                class="flex gap-2 text-xs text-[var(--desk-muted)]"
-              >
-                <span class="mt-0.5 text-moss-400">·</span>
-                <span>{{ item }}</span>
-              </li>
-            </ul>
-          </div>
-        </div>
-      </section>
     </div>
   </PageShell>
 </template>

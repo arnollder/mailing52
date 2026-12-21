@@ -410,11 +410,7 @@ onUnmounted(() => {
         v-if="dryRunEnv"
         class="rounded-xl bg-warning/15 px-3 py-2 text-xs font-medium text-warning ring-1 ring-warning/40"
       >
-        FLYER_DRY_RUN — в чаты флаеры не уходят, только статус/окна (dry).
-      </p>
-      <p class="max-w-2xl text-sm leading-relaxed text-[var(--desk-muted)]">
-        Картинка и/или текст + дата. Автоза после утра за 7 / 3 дня и в день события.
-        Клик по строке — подробности и принудительная отправка.
+        FLYER_DRY_RUN — в чаты не уходит
       </p>
 
       <p

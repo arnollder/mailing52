@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { Megaphone } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
-import { statusLabel, useChannels, type ChannelId } from '@/composables/useChannels'
+import { type ChannelId } from '@/composables/useChannels'
 import { useToast } from '@/composables/useToast'
 import { apiFetch, useAuth } from '@/composables/useAuth'
 import { channelMeta, type Channel } from '@/data/mock'
@@ -19,7 +19,6 @@ type UrgentItem = {
 
 const toast = useToast()
 const { isOperator } = useAuth()
-const { channels: liveChannels } = useChannels()
 
 const text = ref('')
 const sending = ref(false)
@@ -30,18 +29,10 @@ const items = ref<UrgentItem[]>([])
 
 const channelOptions = computed(() => {
   const ids: ChannelId[] = ['telegram', 'max', 'whatsapp']
-  return ids.map((id) => {
-    const live = liveChannels.value.find(c => c.id === id)
-    const status = live ? statusLabel(live.status) : (isOperator.value ? '…' : 'канал рассылки')
-    const extra = id === 'whatsapp'
-      ? (live?.title || 'WhatsApp')
-      : (live?.link?.replace(/^https?:\/\//, '') || channelMeta[id].label)
-    return {
-      label: channelMeta[id].label,
-      value: id as Channel,
-      description: `${extra} · ${status}`
-    }
-  })
+  return ids.map((id) => ({
+    label: channelMeta[id].label,
+    value: id as Channel
+  }))
 })
 
 const charCount = computed(() => text.value.length)
@@ -172,21 +163,12 @@ onMounted(loadItems)
   <PageShell title="Срочное">
     <div class="desk-page-enter mx-auto grid max-w-5xl gap-5 p-4 sm:p-6 lg:grid-cols-[1.15fr_0.85fr]">
       <section class="rounded-2xl border border-ember-500/25 bg-ember-500/10 p-5 sm:p-6">
-        <div class="mb-1 flex items-center gap-2">
+        <div class="mb-4 flex items-center gap-2">
           <Megaphone class="size-4 text-ember-400" />
           <h2 class="font-display font-semibold">
             {{ isOperator ? 'Мгновенная рассылка' : 'Предложить срочное' }}
           </h2>
         </div>
-        <p class="mb-4 text-sm leading-relaxed text-[var(--desk-muted)]">
-          <template v-if="isOperator">
-            Текст сразу в общие чаты. Либо предложи без отправки — галку «только предложение» не нужно, по умолчанию шлёшь.
-          </template>
-          <template v-else>
-            Уйдёт на модерацию Digital. В чаты — только после одобрения.
-          </template>
-        </p>
-
         <label class="field mb-4">
           <span class="field-label">Текст *</span>
           <textarea
@@ -204,34 +186,29 @@ onMounted(loadItems)
             <label
               v-for="opt in channelOptions"
               :key="opt.value"
-              class="flex cursor-pointer items-start gap-3 rounded-xl px-3 py-2.5 ring-1 ring-[var(--desk-line)]"
+              class="flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 ring-1 ring-[var(--desk-line)]"
               :class="channels.includes(opt.value) ? 'bg-moss-500/10' : ''"
             >
               <input
                 type="checkbox"
-                class="mt-1 accent-moss-500"
+                class="accent-moss-500"
                 :checked="channels.includes(opt.value)"
                 @change="toggleChannel(opt.value)"
               >
-              <span>
-                <span class="block text-sm font-medium">{{ opt.label }}</span>
-                <span class="block text-xs text-[var(--desk-muted)]">{{ opt.description }}</span>
-              </span>
+              <span class="text-sm font-medium">{{ opt.label }}</span>
             </label>
           </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-3">
-          <button
-            type="button"
-            class="btn btn-danger"
-            :disabled="!canSend || sending"
-            @click="isOperator ? (confirmOpen = true) : sendNow()"
-          >
-            <Megaphone class="size-4" />
-            {{ sending ? '…' : (isOperator ? 'Отправить сейчас' : 'На модерацию') }}
-          </button>
-        </div>
+        <button
+          type="button"
+          class="btn btn-danger"
+          :disabled="!canSend || sending"
+          @click="isOperator ? (confirmOpen = true) : sendNow()"
+        >
+          <Megaphone class="size-4" />
+          {{ sending ? '…' : (isOperator ? 'Отправить сейчас' : 'На модерацию') }}
+        </button>
       </section>
 
       <section>
@@ -319,9 +296,6 @@ onMounted(loadItems)
         <h3 class="font-display mb-3 font-semibold">
           Точно отправить?
         </h3>
-        <p class="mb-3 text-sm text-[var(--desk-muted)]">
-          Уйдёт в {{ channels.length }} чат(а) рассылки местности.
-        </p>
         <blockquote class="rounded-xl border border-[var(--desk-line)] bg-[var(--desk-elevated)] px-3 py-2.5 text-sm">
           {{ text }}
         </blockquote>

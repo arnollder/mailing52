@@ -71,11 +71,8 @@ onMounted(async () => {
           Комитет Digital · М52
         </p>
         <h2 class="font-display text-2xl font-semibold tracking-tight sm:text-3xl">
-          Добро пожаловать за стол рассылки
+          Рассылка
         </h2>
-        <p class="mt-2 max-w-xl text-sm leading-relaxed text-[var(--desk-muted)]">
-          Расписание групп, флаеры и срочные — в три общих чата рассылки местности: Telegram, MAX и WhatsApp.
-        </p>
         <div class="mt-5 flex flex-wrap gap-2">
           <RouterLink
             to="/schedule"
@@ -167,9 +164,6 @@ onMounted(async () => {
                 <div class="min-w-0 flex-1">
                   <p class="text-sm font-medium">
                     {{ ch.name }}
-                  </p>
-                  <p class="truncate text-[11px] text-[var(--desk-muted)]">
-                    {{ ch.hint }}
                   </p>
                 </div>
                 <span
