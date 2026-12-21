@@ -745,7 +745,7 @@ onUnmounted(() => {
       class="desk-overlay fixed inset-0 z-50 flex justify-end"
       @click.self="closeEditor"
     >
-      <aside class="flex h-full w-full max-w-md flex-col border-l border-[var(--desk-line)] bg-[var(--desk-surface)]">
+      <aside class="flex h-full w-full min-w-0 max-w-md flex-col overflow-x-hidden border-l border-[var(--desk-line)] bg-[var(--desk-surface)]">
         <div class="flex items-center justify-between border-b border-[var(--desk-line)] px-4 py-3.5">
           <h3 class="font-display font-semibold">
             {{ formTitle }}
@@ -759,7 +759,7 @@ onUnmounted(() => {
           </button>
         </div>
 
-        <div class="flex flex-1 flex-col gap-4 overflow-auto p-4">
+        <div class="flex min-w-0 flex-1 flex-col gap-4 overflow-x-hidden overflow-y-auto p-4">
           <div
             v-if="editingRejectNote"
             class="rounded-xl border border-red-500/30 bg-red-500/10 px-3 py-2.5"
@@ -830,24 +830,22 @@ onUnmounted(() => {
             </select>
           </label>
 
-          <div class="grid grid-cols-2 gap-3">
-            <label class="field">
-              <span class="field-label">Дата мероприятия *</span>
-              <input
-                v-model="form.eventDate"
-                class="input"
-                type="date"
-              >
-            </label>
-            <label class="field">
-              <span class="field-label">Место</span>
-              <input
-                v-model="form.place"
-                class="input"
-                placeholder="группа «Антей»"
-              >
-            </label>
-          </div>
+          <label class="field min-w-0">
+            <span class="field-label">Дата мероприятия *</span>
+            <input
+              v-model="form.eventDate"
+              class="input max-w-full"
+              type="date"
+            >
+          </label>
+          <label class="field min-w-0">
+            <span class="field-label">Место</span>
+            <input
+              v-model="form.place"
+              class="input max-w-full"
+              placeholder="группа «Антей»"
+            >
+          </label>
 
           <label class="field">
             <span class="field-label">Текст (если есть)</span>
