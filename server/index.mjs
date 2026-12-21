@@ -1020,7 +1020,7 @@ const server = createServer(async (req, res) => {
       if (thread) notifySiteChatDone(thread, message).catch(() => {})
       return json(res, 200, { ok: true, message })
     } catch (err) {
-      return json(res, 400, {
+      return json(res, err?.status || 400, {
         ok: false,
         error: err instanceof Error ? err.message : 'done error'
       })

@@ -186,6 +186,10 @@ export function setMessageDone(messageId, { done, by }) {
   const store = loadStore()
   const i = store.messages.findIndex(m => m.id === messageId)
   if (i < 0) return null
+  // только запросы группы — ответы админа не закрываются «Выполнено»
+  if (store.messages[i].from !== 'member') {
+    throw Object.assign(new Error('выполнить можно только сообщение группы'), { status: 400 })
+  }
   const now = new Date().toISOString()
   store.messages[i] = {
     ...store.messages[i],
