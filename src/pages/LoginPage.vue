@@ -32,12 +32,9 @@ async function onSubmit() {
       <p class="mb-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-moss-400">
         Digital М52
       </p>
-      <h1 class="font-display mb-2 text-2xl font-semibold">
+      <h1 class="font-display mb-5 text-2xl font-semibold">
         Вход в рассылку
       </h1>
-      <p class="mb-5 text-sm text-[var(--desk-muted)]">
-        Токен группы или комитета. Без паролей — один секрет на орг-цию.
-      </p>
       <label class="field mb-4">
         <span class="field-label">Токен</span>
         <input

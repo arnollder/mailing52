@@ -302,7 +302,7 @@ onUnmounted(() => {
             v-if="!threads.length && !loadingThreads"
             class="px-3 py-6 text-sm text-[var(--desk-muted)]"
           >
-            Пока пусто — группы ещё не писали.
+            Пока пусто.
           </p>
         </div>
       </aside>
@@ -328,7 +328,7 @@ onUnmounted(() => {
             v-else-if="!messages.length"
             class="text-sm text-[var(--desk-muted)]"
           >
-            {{ isMember ? 'Напиши на Единый Сайт — текст и фото.' : 'В этом чате ещё нет сообщений.' }}
+            {{ isMember ? 'Пока пусто.' : 'Нет сообщений.' }}
           </p>
 
           <article

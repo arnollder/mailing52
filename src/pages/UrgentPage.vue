@@ -95,7 +95,7 @@ async function sendNow() {
     }
 
     if (data.pending) {
-      toast.add({ title: 'На модерации', description: 'Служака Digital получит уведомление', tone: 'success' })
+      toast.add({ title: 'На модерации', tone: 'success' })
       text.value = ''
       await loadItems()
       return

@@ -423,7 +423,7 @@ onUnmounted(() => {
         v-else-if="!flyers.length"
         class="text-sm text-[var(--desk-muted)]"
       >
-        Пока пусто — загрузи первый флаер.
+        Пока пусто.
       </p>
 
       <div
@@ -653,8 +653,8 @@ onUnmounted(() => {
             </div>
             <p class="mt-1.5 text-xs text-[var(--desk-muted)]">
               <template v-if="files">{{ files.name }} · {{ (files.size / 1024 / 1024).toFixed(1) }} МБ</template>
-              <template v-else-if="editingId && editingHasImage">Текущая картинка останется, если не выбрать новую</template>
-              <template v-else>Файл не выбран · jpeg/png/webp/gif до {{ MAX_FILE_MB }} МБ</template>
+              <template v-else-if="editingId && editingHasImage">картинка уже есть</template>
+              <template v-else>до {{ MAX_FILE_MB }} МБ</template>
             </p>
           </div>
 

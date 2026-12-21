@@ -135,7 +135,7 @@ onMounted(async () => {
             v-else
             class="text-sm text-[var(--desk-muted)]"
           >
-            В очереди пока пусто.
+            Пока пусто.
           </p>
         </section>
 

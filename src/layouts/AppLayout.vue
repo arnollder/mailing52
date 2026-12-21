@@ -85,7 +85,7 @@ function onLogout() {
           </span>
           <span class="min-w-0 leading-tight">
             <span class="font-display block truncate text-[15px] font-semibold">Digital</span>
-            <span class="block truncate text-[11px] text-[var(--desk-muted)]">М52 · рассылка в чаты</span>
+            <span class="block truncate text-[11px] text-[var(--desk-muted)]">М52</span>
           </span>
         </RouterLink>
         <button
