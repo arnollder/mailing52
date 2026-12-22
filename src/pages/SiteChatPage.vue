@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, ImagePlus, Loader2, Send, X } from 'lucide-vue-next'
+import { Check, ChevronLeft, ImagePlus, Loader2, Send, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { apiFetch, useAuth } from '@/composables/useAuth'
 import { useToast } from '@/composables/useToast'
@@ -29,8 +29,10 @@ type ChatMessage = {
   images?: string[]
   createdAt: string
   done?: boolean
-  doneAt?: string | null
   doneBy?: string | null
+  rejected?: boolean
+  rejectedBy?: string | null
+  rejectNote?: string
 }
 
 type PendingPhoto = {
@@ -62,16 +64,32 @@ const text = ref('')
 const photos = ref<PendingPhoto[]>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const scroller = ref<HTMLElement | null>(null)
+const isDesktop = ref(
+  typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches
+)
+const mobileChatOpen = ref(false)
+const rejectMsgId = ref<string | null>(null)
+const rejectNote = ref('')
+const rejecting = ref(false)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let skipWatchLoad = false
+let desktopMq: MediaQueryList | null = null
 
 const isAdminView = computed(() => canSiteAdmin.value)
 const activeThread = computed(() => threads.value.find(t => t.id === activeId.value) || null)
+const showThreadList = computed(() =>
+  isAdminView.value && (isDesktop.value || !mobileChatOpen.value)
+)
+const showConversation = computed(() =>
+  !isAdminView.value || isDesktop.value || mobileChatOpen.value
+)
 
 const pageTitle = computed(() =>
-  isAdminView.value && activeThread.value?.orgLabel
+  isAdminView.value && mobileChatOpen.value && activeThread.value?.orgLabel
     ? activeThread.value.orgLabel
-    : 'Единый Сайт'
+    : (isAdminView.value && isDesktop.value && activeThread.value?.orgLabel
+        ? activeThread.value.orgLabel
+        : 'Единый Сайт')
 )
 
 const canCompose = computed(() => Boolean(activeId.value) || isMember.value)
@@ -185,11 +203,14 @@ async function loadThreads() {
     skipWatchLoad = true
     if (q && threads.value.some(t => t.id === q)) {
       activeId.value = q
+      if (isAdminView.value && !isDesktop.value) mobileChatOpen.value = true
     } else if (activeId.value && threads.value.some(t => t.id === activeId.value)) {
       // keep
-    } else if (threads.value[0]) {
+    } else if (isMember.value && threads.value[0]) {
       activeId.value = threads.value[0].id
-    } else {
+    } else if (isAdminView.value && isDesktop.value && threads.value[0]) {
+      activeId.value = threads.value[0].id
+    } else if (!mobileChatOpen.value) {
       activeId.value = null
     }
     await nextTick()
@@ -388,10 +409,78 @@ async function toggleDone(msg: ChatMessage) {
 }
 
 function selectThread(id: string) {
+  const same = activeId.value === id
   activeId.value = id
+  mobileChatOpen.value = true
+  rejectMsgId.value = null
+  rejectNote.value = ''
   if (route.query.thread !== id) {
     router.replace({ query: { ...route.query, thread: id } })
   }
+  if (same) loadMessages().catch(() => {})
+}
+
+function closeMobileChat() {
+  mobileChatOpen.value = false
+  rejectMsgId.value = null
+  rejectNote.value = ''
+  if (route.query.thread) {
+    const next = { ...route.query }
+    delete next.thread
+    router.replace({ query: next })
+  }
+}
+
+function startReject(msg: ChatMessage) {
+  rejectMsgId.value = msg.id
+  rejectNote.value = ''
+}
+
+function cancelReject() {
+  rejectMsgId.value = null
+  rejectNote.value = ''
+}
+
+async function rejectMessage(msg: ChatMessage, rejected = true) {
+  if (!canSiteAdmin.value || msg.from !== 'member') return
+  const note = rejectNote.value.trim()
+  if (rejected && !note) {
+    toast.add({ title: 'Причина', description: 'Напиши, почему отклоняешь', tone: 'warning' })
+    return
+  }
+  rejecting.value = true
+  try {
+    const res = await apiFetch(`/api/site-chats/messages/${msg.id}/reject`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(rejected ? { rejected: true, note } : { rejected: false })
+    })
+    const data = await res.json().catch(() => ({})) as { ok?: boolean, message?: ChatMessage, error?: string }
+    if (!res.ok || !data.ok || !data.message) {
+      toast.add({ title: 'Отклонение', description: data.error || `HTTP ${res.status}`, tone: 'error' })
+      return
+    }
+    const i = messages.value.findIndex(m => m.id === msg.id)
+    if (i >= 0) messages.value[i] = data.message
+    rejectMsgId.value = null
+    rejectNote.value = ''
+    await loadThreads()
+  } catch (err) {
+    toast.add({
+      title: 'Сеть',
+      description: err instanceof Error ? err.message : 'ошибка',
+      tone: 'error'
+    })
+  } finally {
+    rejecting.value = false
+  }
+}
+
+function syncDesktop() {
+  isDesktop.value = Boolean(desktopMq?.matches)
+  if (!isDesktop.value) return
+  mobileChatOpen.value = Boolean(activeId.value)
+  if (!activeId.value && threads.value[0]) activeId.value = threads.value[0].id
 }
 
 function isMine(msg: ChatMessage) {
@@ -406,16 +495,20 @@ watch(activeId, async (id) => {
 })
 
 onMounted(async () => {
+  desktopMq = window.matchMedia('(min-width: 1024px)')
+  syncDesktop()
+  desktopMq.addEventListener('change', syncDesktop)
   await loadThreads()
-  await loadMessages()
+  if (showConversation.value) await loadMessages()
   pollTimer = setInterval(async () => {
     await loadThreads()
-    await loadMessages(true)
+    if (showConversation.value) await loadMessages(true)
   }, 12_000)
 })
 
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
+  desktopMq?.removeEventListener('change', syncDesktop)
   clearPhotos()
 })
 </script>
@@ -425,10 +518,24 @@ onUnmounted(() => {
     :title="pageTitle"
     flush
   >
+    <template
+      v-if="isAdminView && !isDesktop && mobileChatOpen"
+      #leading
+    >
+      <button
+        type="button"
+        class="btn btn-ghost btn-sm"
+        aria-label="К списку чатов"
+        @click="closeMobileChat"
+      >
+        <ChevronLeft class="size-4" />
+      </button>
+    </template>
     <div class="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
       <aside
         v-if="isAdminView"
-        class="flex max-h-40 shrink-0 flex-col border-b border-[var(--desk-line)] lg:max-h-none lg:w-72 lg:border-b-0 lg:border-r"
+        class="min-h-0 flex-col border-[var(--desk-line)] lg:w-72 lg:border-r"
+        :class="showThreadList ? 'flex min-h-0 flex-1 lg:flex-none' : 'hidden lg:flex'"
       >
         <div class="px-3 py-2 text-[11px] uppercase tracking-[0.12em] text-[var(--desk-muted)]">
           Чаты {{ loadingThreads ? '…' : `(${threads.length})` }}
@@ -462,7 +569,10 @@ onUnmounted(() => {
         </div>
       </aside>
 
-      <section class="flex min-h-0 min-w-0 flex-1 flex-col">
+      <section
+        class="min-h-0 min-w-0 flex-1 flex-col"
+        :class="showConversation ? 'flex' : 'hidden lg:flex'"
+      >
         <div
           ref="scroller"
           class="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4 sm:px-5"
@@ -526,24 +636,84 @@ onUnmounted(() => {
                 </a>
               </div>
               <div
-                v-if="msg.from === 'member' && (msg.done || canSiteAdmin)"
-                class="mt-2 flex items-center gap-2"
+                v-if="msg.from === 'member' && (msg.done || msg.rejected || canSiteAdmin)"
+                class="mt-2 flex flex-col gap-2"
               >
-                <span
-                  v-if="msg.done"
-                  class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-300"
+                <div class="flex flex-wrap items-center gap-2">
+                  <span
+                    v-if="msg.done"
+                    class="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-300"
+                  >
+                    <Check class="size-3" />
+                    выполнено{{ msg.doneBy ? ` · ${msg.doneBy}` : '' }}
+                  </span>
+                  <span
+                    v-if="msg.rejected"
+                    class="inline-flex items-center gap-1 rounded-full bg-red-500/15 px-2 py-0.5 text-[11px] font-medium text-red-600 dark:text-red-300"
+                  >
+                    отклонено{{ msg.rejectedBy ? ` · ${msg.rejectedBy}` : '' }}
+                  </span>
+                  <button
+                    v-if="canSiteAdmin && !msg.rejected"
+                    type="button"
+                    class="btn btn-ghost btn-sm text-[11px]"
+                    @click="toggleDone(msg)"
+                  >
+                    {{ msg.done ? 'Снять' : 'Выполнено' }}
+                  </button>
+                  <button
+                    v-if="canSiteAdmin && !msg.done && !msg.rejected"
+                    type="button"
+                    class="btn btn-ghost btn-sm text-[11px]"
+                    @click="startReject(msg)"
+                  >
+                    Отклонить
+                  </button>
+                  <button
+                    v-if="canSiteAdmin && msg.rejected"
+                    type="button"
+                    class="btn btn-ghost btn-sm text-[11px]"
+                    @click="rejectMessage(msg, false)"
+                  >
+                    Снять
+                  </button>
+                </div>
+                <p
+                  v-if="msg.rejected && msg.rejectNote"
+                  class="whitespace-pre-wrap text-xs text-red-600/90 dark:text-red-300/90"
                 >
-                  <Check class="size-3" />
-                  выполнено{{ msg.doneBy ? ` · ${msg.doneBy}` : '' }}
-                </span>
-                <button
-                  v-if="canSiteAdmin"
-                  type="button"
-                  class="btn btn-ghost btn-sm text-[11px]"
-                  @click="toggleDone(msg)"
+                  {{ msg.rejectNote }}
+                </p>
+                <div
+                  v-if="canSiteAdmin && rejectMsgId === msg.id"
+                  class="flex flex-col gap-2"
                 >
-                  {{ msg.done ? 'Снять' : 'Выполнено' }}
-                </button>
+                  <textarea
+                    v-model="rejectNote"
+                    rows="2"
+                    class="textarea resize-none text-sm"
+                    placeholder="Почему отклоняешь…"
+                    :disabled="rejecting"
+                  />
+                  <div class="flex flex-wrap justify-end gap-2">
+                    <button
+                      type="button"
+                      class="btn btn-ghost btn-sm"
+                      :disabled="rejecting"
+                      @click="cancelReject"
+                    >
+                      Назад
+                    </button>
+                    <button
+                      type="button"
+                      class="btn btn-danger btn-sm"
+                      :disabled="rejecting || !rejectNote.trim()"
+                      @click="rejectMessage(msg, true)"
+                    >
+                      {{ rejecting ? '…' : 'Отклонить' }}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </article>

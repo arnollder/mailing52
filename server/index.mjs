@@ -50,8 +50,8 @@ import {
   isWebPushConfigured,
   notifyFlyerStatus,
   notifyNewFlyerProposal,
-  notifyNewUrgentProposal,
   notifySiteChatDone,
+  notifySiteChatRejected,
   notifySiteChatNewMessage,
   notifySiteChatReply,
   notifyUrgentStatus,
@@ -67,9 +67,11 @@ import {
   listMessages as listSiteMessages,
   listThreads as listSiteThreads,
   resolveChatFilePath,
-  setMessageDone
+  setMessageDone,
+  setMessageRejected
 } from './site-chats.mjs'
 import { ensureWa, getWaGroupInfo, getWaQr, getWaStatus, sendWaImage, sendWaText } from './wa.mjs'
+import { withOrgPrefix } from './org-prefix.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -345,7 +347,6 @@ function textForChannel(payload, channel) {
   return payload[channel] || payload.plain || payload.default || ''
 }
 
-/** Urgent: один plain-текст на все каналы. Morning pack: объект texts. */
 async function dispatchChannels(payload, channels) {
   /** @type {Record<string, { ok?: boolean, error?: string }>} */
   const results = {}
@@ -445,12 +446,13 @@ const server = createServer(async (req, res) => {
     }
   }
 
-  // Каналы — только служака (Digital)
+  // Каналы: операторам полный ответ, группам — только имя и статус
   if (req.method === 'GET' && url.pathname === '/api/channels') {
-    if (!requireMail(req, res)) return
+    const principal = requireMailParticipant(req, res)
+    if (!principal) return
     try {
       const wa = getWaStatus()
-      const waGroup = await getWaGroupInfo()
+      const waGroup = canMail(principal.role) ? await getWaGroupInfo() : null
 
       const tgToken = Boolean(process.env.TELEGRAM_BOT_TOKEN)
       const tgChat = process.env.TELEGRAM_CHAT_ID || null
@@ -469,9 +471,7 @@ const server = createServer(async (req, res) => {
       else if (wa.status === 'qr' || wa.status === 'connecting') waStatus = 'pending'
       else if (wa.hasGroupJid) waStatus = 'pending'
 
-      return json(res, 200, {
-        ok: true,
-        channels: [
+      const channels = [
           {
             id: 'telegram',
             name: 'Telegram',
@@ -542,7 +542,23 @@ const server = createServer(async (req, res) => {
             }
           }
         ]
-      })
+      const payload = canMail(principal.role)
+        ? channels
+        : channels.map(ch => ({
+            id: ch.id,
+            name: ch.name,
+            short: ch.short,
+            status: ch.status,
+            title: '',
+            chatId: null,
+            hasToken: false,
+            link: null,
+            botUsername: null,
+            hint: '',
+            detail: null,
+            needs: []
+          }))
+      return json(res, 200, { ok: true, channels: payload })
     } catch (err) {
       return json(res, 500, {
         ok: false,
@@ -624,22 +640,8 @@ const server = createServer(async (req, res) => {
         return json(res, 400, { ok: false, error: 'Не выбран канал' })
       }
 
-      // Member — только предложение; digital/mailer могут сразу слать
-      const sendNow = canMail(principal.role) && body.sendNow !== false && body.propose !== true
-      if (!sendNow) {
-        const item = createUrgentProposal({
-          text,
-          channels,
-          orgId: principal.orgId,
-          orgLabel: principal.label,
-          createdByRole: principal.role,
-          status: 'pending'
-        })
-        notifyNewUrgentProposal(item).catch(() => {})
-        return json(res, 201, { ok: true, item, pending: true })
-      }
-
-      const results = await dispatchChannels(text, channels)
+      const outgoing = withOrgPrefix(text, principal.label)
+      const results = await dispatchChannels(outgoing, channels)
       const anyOk = Object.values(results).some(r => r && r.ok)
       const allOk = channels.every(c => results[c]?.ok)
       const item = createUrgentProposal({
@@ -687,7 +689,7 @@ const server = createServer(async (req, res) => {
       if (!item) return json(res, 404, { ok: false, error: 'не найден' })
 
       if (action === 'approve') {
-        const results = await dispatchChannels(item.text, item.channels)
+        const results = await dispatchChannels(withOrgPrefix(item.text, item.orgLabel), item.channels)
         const anyOk = Object.values(results).some(r => r && r.ok)
         item = updateUrgentProposal(id, {
           sendResults: results,
@@ -1029,6 +1031,30 @@ const server = createServer(async (req, res) => {
       return json(res, err?.status || 400, {
         ok: false,
         error: err instanceof Error ? err.message : 'done error'
+      })
+    }
+  }
+
+  const siteRejectMatch = url.pathname.match(/^\/api\/site-chats\/messages\/([^/]+)\/reject$/)
+  if (req.method === 'POST' && siteRejectMatch) {
+    const principal = requireSiteAdmin(req, res)
+    if (!principal) return
+    try {
+      const raw = await readBody(req)
+      const body = raw ? JSON.parse(raw) : {}
+      const message = setMessageRejected(siteRejectMatch[1], {
+        rejected: body.rejected !== false,
+        note: body.note || '',
+        by: principal.label
+      })
+      if (!message) return json(res, 404, { ok: false, error: 'сообщение не найдено' })
+      const thread = getThread(message.threadId)
+      if (thread) notifySiteChatRejected(thread, message).catch(() => {})
+      return json(res, 200, { ok: true, message })
+    } catch (err) {
+      return json(res, err?.status || 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'reject error'
       })
     }
   }

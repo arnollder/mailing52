@@ -77,7 +77,7 @@ export function listThreads({ orgId, role } = {}) {
   return list.map((t) => {
     const msgs = messages.filter(m => m.threadId === t.id)
     const last = msgs.slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))).at(-1)
-    const openCount = msgs.filter(m => m.from === 'member' && !m.done).length
+    const openCount = msgs.filter(m => m.from === 'member' && !m.done && !m.rejected).length
     return {
       ...t,
       openCount,
@@ -170,7 +170,11 @@ export function addMessage(input) {
     createdAt: now,
     done: false,
     doneAt: null,
-    doneBy: null
+    doneBy: null,
+    rejected: false,
+    rejectedAt: null,
+    rejectedBy: null,
+    rejectNote: ''
   }
   store.messages.push(message)
   store.threads[ti] = {
@@ -190,12 +194,42 @@ export function setMessageDone(messageId, { done, by }) {
   if (store.messages[i].from !== 'member') {
     throw Object.assign(new Error('выполнить можно только сообщение группы'), { status: 400 })
   }
+  if (store.messages[i].rejected) {
+    throw Object.assign(new Error('сначала сними отклонение'), { status: 400 })
+  }
   const now = new Date().toISOString()
   store.messages[i] = {
     ...store.messages[i],
     done: Boolean(done),
     doneAt: done ? now : null,
     doneBy: done ? by : null
+  }
+  saveStore(store)
+  return publicMessage(store.messages[i])
+}
+
+export function setMessageRejected(messageId, { rejected, note, by }) {
+  const store = loadStore()
+  const i = store.messages.findIndex(m => m.id === messageId)
+  if (i < 0) return null
+  if (store.messages[i].from !== 'member') {
+    throw Object.assign(new Error('отклонить можно только сообщение группы'), { status: 400 })
+  }
+  const on = Boolean(rejected)
+  const reason = String(note || '').trim()
+  if (on && !reason) {
+    throw Object.assign(new Error('нужна причина отклонения'), { status: 400 })
+  }
+  const now = new Date().toISOString()
+  store.messages[i] = {
+    ...store.messages[i],
+    rejected: on,
+    rejectedAt: on ? now : null,
+    rejectedBy: on ? by : null,
+    rejectNote: on ? reason : '',
+    done: on ? false : store.messages[i].done,
+    doneAt: on ? null : store.messages[i].doneAt,
+    doneBy: on ? null : store.messages[i].doneBy
   }
   saveStore(store)
   return publicMessage(store.messages[i])

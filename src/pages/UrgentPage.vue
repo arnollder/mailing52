@@ -6,6 +6,7 @@ import { type ChannelId } from '@/composables/useChannels'
 import { useToast } from '@/composables/useToast'
 import { apiFetch, useAuth } from '@/composables/useAuth'
 import { channelMeta, type Channel } from '@/data/mock'
+import { withOrgPrefix } from '@/utils/orgPrefix'
 
 type UrgentItem = {
   id: string
@@ -18,7 +19,7 @@ type UrgentItem = {
 }
 
 const toast = useToast()
-const { isOperator } = useAuth()
+const { isOperator, me } = useAuth()
 
 const text = ref('')
 const sending = ref(false)
@@ -37,6 +38,7 @@ const channelOptions = computed(() => {
 
 const charCount = computed(() => text.value.length)
 const canSend = computed(() => text.value.trim().length >= 5 && channels.value.length > 0)
+const outgoingPreview = computed(() => withOrgPrefix(text.value, me.value?.label))
 const statusRu: Record<string, string> = {
   pending: 'на модерации',
   approved: 'одобрено',
@@ -81,24 +83,14 @@ async function sendNow() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         text: text.value.trim(),
-        channels: channels.value,
-        propose: !isOperator.value,
-        sendNow: isOperator.value
+        channels: channels.value
       })
     })
     const data = await res.json().catch(() => ({})) as {
       ok?: boolean
       allOk?: boolean
-      pending?: boolean
       error?: string
       results?: Record<string, { ok?: boolean, error?: string }>
-    }
-
-    if (data.pending) {
-      toast.add({ title: 'На модерации', tone: 'success' })
-      text.value = ''
-      await loadItems()
-      return
     }
 
     if (!res.ok || !data.ok) {
@@ -166,7 +158,7 @@ onMounted(loadItems)
         <div class="mb-4 flex items-center gap-2">
           <Megaphone class="size-4 text-ember-400" />
           <h2 class="font-display font-semibold">
-            {{ isOperator ? 'Мгновенная рассылка' : 'Предложить срочное' }}
+            Мгновенная рассылка
           </h2>
         </div>
         <label class="field mb-4">
@@ -177,7 +169,7 @@ onMounted(loadItems)
             rows="6"
             placeholder="Собрание группы «Антей» сегодня перенесено на 20:00…"
           />
-          <span class="text-xs text-[var(--desk-muted)]">{{ charCount }} символов</span>
+          <span class="text-xs text-[var(--desk-muted)]">{{ charCount }} символов · в канал уйдёт с подписью «{{ me?.label || 'группа' }}»</span>
         </label>
 
         <div class="field mb-5">
@@ -204,17 +196,17 @@ onMounted(loadItems)
           type="button"
           class="btn btn-danger"
           :disabled="!canSend || sending"
-          @click="isOperator ? (confirmOpen = true) : sendNow()"
+          @click="confirmOpen = true"
         >
           <Megaphone class="size-4" />
-          {{ sending ? '…' : (isOperator ? 'Отправить сейчас' : 'На модерацию') }}
+          {{ sending ? '…' : 'Отправить сейчас' }}
         </button>
       </section>
 
       <section>
         <div class="mb-3 flex items-center justify-between gap-2">
           <h2 class="font-display font-semibold">
-            {{ isOperator ? 'Очередь и история' : 'Мои предложения' }}
+            {{ isOperator ? 'Очередь и история' : 'Мои отправки' }}
           </h2>
           <button
             type="button"
@@ -296,8 +288,8 @@ onMounted(loadItems)
         <h3 class="font-display mb-3 font-semibold">
           Точно отправить?
         </h3>
-        <blockquote class="rounded-xl border border-[var(--desk-line)] bg-[var(--desk-elevated)] px-3 py-2.5 text-sm">
-          {{ text }}
+        <blockquote class="rounded-xl border border-[var(--desk-line)] bg-[var(--desk-elevated)] px-3 py-2.5 text-sm whitespace-pre-wrap">
+          {{ outgoingPreview }}
         </blockquote>
         <div class="mt-5 flex justify-end gap-2">
           <button

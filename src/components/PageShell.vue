@@ -26,7 +26,7 @@ function onLogout() {
 </script>
 
 <template>
-  <div class="flex min-h-0 min-w-0 flex-1 flex-col">
+  <div class="flex h-full min-h-0 min-w-0 flex-1 flex-col">
     <header class="flex h-14 shrink-0 items-center gap-2 border-b border-[var(--desk-line)] bg-[var(--desk-elevated)]/80 px-3 backdrop-blur-md sm:gap-3 sm:px-5">
       <div class="lg:hidden">
         <button
@@ -69,7 +69,7 @@ function onLogout() {
     </header>
     <div
       v-if="$slots.toolbar"
-      class="flex min-w-0 items-center gap-3 border-b border-[var(--desk-line)] px-4 py-2.5 sm:px-5"
+      class="flex min-w-0 flex-wrap items-center gap-3 border-b border-[var(--desk-line)] px-4 py-2.5 sm:px-5"
     >
       <slot name="toolbar" />
     </div>

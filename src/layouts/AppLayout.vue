@@ -84,7 +84,7 @@ function onLogout() {
 </script>
 
 <template>
-  <div class="desk-shell flex min-h-svh min-w-0 overflow-x-hidden text-[var(--desk-ink)]">
+  <div class="desk-shell flex h-dvh min-h-0 min-w-0 overflow-hidden text-[var(--desk-ink)]">
     <div
       v-if="open"
       class="desk-overlay fixed inset-0 z-30 lg:hidden"
@@ -194,12 +194,12 @@ function onLogout() {
           v-if="!isSiteAdmin"
           to="/urgent"
           class="btn btn-danger btn-sm btn-block"
-          :title="isOperator ? 'Срочное сообщение' : 'Предложить срочное'"
+          :title="'Срочное сообщение'"
           @click="close"
         >
           <Megaphone class="size-3.5" />
           <span :class="collapsed ? 'lg:hidden' : ''">
-            {{ isOperator ? 'Срочное сообщение' : 'Предложить срочное' }}
+            Срочное сообщение
           </span>
         </RouterLink>
         <RouterLink
@@ -224,7 +224,7 @@ function onLogout() {
       </div>
     </aside>
 
-    <div class="flex min-w-0 flex-1 flex-col">
+    <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <slot />
     </div>
   </div>

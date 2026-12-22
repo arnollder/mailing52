@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
-import { Megaphone, RefreshCw } from 'lucide-vue-next'
+import { computed, nextTick, onMounted, ref } from 'vue'
+import { Maximize2, Megaphone, RefreshCw, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { useToast } from '@/composables/useToast'
 import { apiFetch } from '@/composables/useAuth'
@@ -40,6 +40,29 @@ const status = ref<{
 
 const channels = ref<Channel[]>(['telegram', 'max', 'whatsapp'])
 const allChannels: Channel[] = ['telegram', 'max', 'whatsapp']
+const expanded = ref<'meditation' | 'schedule' | null>(null)
+const expandDialog = ref<HTMLDialogElement | null>(null)
+
+const expandedTitle = computed(() =>
+  expanded.value === 'meditation' ? '1. Медитация' : '2. Расписание'
+)
+const expandedText = computed(() =>
+  expanded.value === 'meditation' ? meditationText.value : scheduleText.value
+)
+
+async function openExpand(which: 'meditation' | 'schedule') {
+  expanded.value = which
+  await nextTick()
+  expandDialog.value?.showModal()
+}
+
+function closeExpand() {
+  expandDialog.value?.close()
+}
+
+function onExpandClose() {
+  expanded.value = null
+}
 
 const dryRunActive = computed(() => Boolean(status.value?.dryRunEnv || status.value?.dryRun))
 const canSend = computed(() => Boolean(scheduleText.value || meditationText.value))
@@ -194,28 +217,30 @@ onMounted(() => {
 
 <template>
   <PageShell title="Расписание">
-    <template #actions>
-      <button
-        type="button"
-        class="btn btn-ghost btn-sm"
-        :disabled="loading"
-        @click="loadPreview"
-      >
-        <RefreshCw
-          class="size-3.5"
-          :class="loading ? 'animate-spin' : ''"
-        />
-        Обновить
-      </button>
-      <button
-        type="button"
-        class="btn btn-primary btn-sm"
-        :disabled="sending || loading || !canSend"
-        @click="sendNow"
-      >
-        <Megaphone class="size-3.5" />
-        {{ sending ? 'Отправка…' : 'Отправить сейчас' }}
-      </button>
+    <template #toolbar>
+      <div class="ms-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          :disabled="loading"
+          @click="loadPreview"
+        >
+          <RefreshCw
+            class="size-3.5"
+            :class="loading ? 'animate-spin' : ''"
+          />
+          Обновить
+        </button>
+        <button
+          type="button"
+          class="btn btn-primary btn-sm"
+          :disabled="sending || loading || !canSend"
+          @click="sendNow"
+        >
+          <Megaphone class="size-3.5" />
+          {{ sending ? 'Отправка…' : 'Отправить сейчас' }}
+        </button>
+      </div>
     </template>
 
     <div class="desk-page-enter mx-auto flex w-full max-w-5xl flex-col gap-5 p-4 sm:p-6">
@@ -276,32 +301,108 @@ onMounted(() => {
       </div>
 
       <div class="desk-surface rounded-2xl p-4 sm:p-5">
-        <div class="mb-3 flex items-baseline justify-between gap-2">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <h2 class="font-display text-sm font-semibold">
             1. Медитация
           </h2>
-          <span class="text-[11px] text-[var(--desk-muted)]">
-            {{ meditationTitle || '—' }} · {{ meditationText.length }} симв.
-          </span>
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] text-[var(--desk-muted)]">
+              {{ meditationTitle || '—' }} · {{ meditationText.length }} симв.
+            </span>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              aria-label="Развернуть медитацию на весь экран"
+              title="На весь экран"
+              @click="openExpand('meditation')"
+            >
+              <Maximize2 class="size-3.5" />
+            </button>
+          </div>
         </div>
         <pre
-          class="max-h-[40vh] overflow-auto whitespace-pre-wrap break-words rounded-xl bg-[var(--desk-elevated)] px-4 py-3 text-sm leading-relaxed ring-1 ring-[var(--desk-line)]"
+          class="max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-[var(--desk-elevated)] px-4 py-3 text-sm leading-relaxed ring-1 ring-[var(--desk-line)] sm:max-h-48"
         >{{ loading && !meditationText ? 'Загружаю…' : meditationText || 'Пусто' }}</pre>
       </div>
 
       <div class="desk-surface rounded-2xl p-4 sm:p-5">
-        <div class="mb-3 flex items-baseline justify-between gap-2">
+        <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 class="font-display text-sm font-semibold">
             2. Расписание
           </h2>
-          <span class="text-[11px] text-[var(--desk-muted)]">
-            plain-превью · {{ scheduleText.length }} симв.
-          </span>
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] text-[var(--desk-muted)]">
+              plain-превью · {{ scheduleText.length }} симв.
+            </span>
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              aria-label="Развернуть расписание на весь экран"
+              title="На весь экран"
+              @click="openExpand('schedule')"
+            >
+              <Maximize2 class="size-3.5" />
+            </button>
+          </div>
         </div>
         <pre
-          class="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded-xl bg-[var(--desk-elevated)] px-4 py-3 text-sm leading-relaxed ring-1 ring-[var(--desk-line)]"
+          class="max-h-48 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-[var(--desk-elevated)] px-4 py-3 text-sm leading-relaxed ring-1 ring-[var(--desk-line)] sm:max-h-56"
         >{{ loading && !scheduleText ? 'Загружаю…' : scheduleText || 'Пусто' }}</pre>
       </div>
     </div>
+
+    <dialog
+      ref="expandDialog"
+      class="schedule-expand"
+      aria-labelledby="schedule-expand-title"
+      @close="onExpandClose"
+    >
+      <div class="flex h-full min-h-0 flex-col bg-[var(--desk-bg)] text-[var(--desk-ink)]">
+        <div class="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--desk-line)] px-4 py-3">
+          <h2
+            id="schedule-expand-title"
+            class="font-display text-base font-semibold"
+          >
+            {{ expandedTitle }}
+          </h2>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            aria-label="Закрыть"
+            @click="closeExpand"
+          >
+            <X class="size-4" />
+            Закрыть
+          </button>
+        </div>
+        <pre
+          class="min-h-0 flex-1 overflow-auto whitespace-pre-wrap break-words px-4 py-4 text-sm leading-relaxed"
+        >{{ expandedText || 'Пусто' }}</pre>
+      </div>
+    </dialog>
   </PageShell>
 </template>
+
+<style scoped>
+.schedule-expand {
+  width: 100vw;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: var(--desk-bg);
+  color: var(--desk-ink);
+}
+
+.schedule-expand::backdrop {
+  background: var(--desk-overlay);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.schedule-expand:modal {
+  overscroll-behavior: contain;
+}
+</style>

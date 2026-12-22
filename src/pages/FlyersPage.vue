@@ -37,7 +37,7 @@ type FlyerApi = {
 }
 
 const toast = useToast()
-const { isOperator, isMember, authedImageUrl } = useAuth()
+const { isOperator, isMember, me, authedImageUrl } = useAuth()
 const createOpen = ref(false)
 const editingId = ref<string | null>(null)
 const editingHasImage = ref(false)
@@ -73,11 +73,12 @@ const statusLabel: Record<string, string> = {
   cancelled: 'отменён'
 }
 
-type FlyerStatusTone = 'ok' | 'wait' | 'bad' | 'muted'
+type FlyerStatusTone = 'ok' | 'wait' | 'queue' | 'bad' | 'muted'
 
 function flyerStatusTone(status: string): FlyerStatusTone {
   if (status === 'sent' || status === 'approved') return 'ok'
-  if (status === 'pending' || status === 'scheduled') return 'wait'
+  if (status === 'pending') return 'wait'
+  if (status === 'scheduled') return 'queue'
   if (status === 'rejected' || status === 'cancelled') return 'bad'
   return 'muted'
 }
@@ -86,6 +87,7 @@ function flyerStatusTone(status: string): FlyerStatusTone {
 const flyerStatusPillClass: Record<FlyerStatusTone, string> = {
   ok: 'bg-moss-500 text-white',
   wait: 'bg-amber-500 text-white',
+  queue: 'bg-sky-600 text-white',
   bad: 'bg-red-600 text-white',
   muted: 'bg-[var(--desk-muted)] text-white'
 }
@@ -105,7 +107,7 @@ const formTitle = computed(() => {
 })
 const saveLabel = computed(() => {
   if (saving.value) return 'Сохраняю…'
-  if (!editingId.value) return 'В очередь'
+  if (!editingId.value) return isMember.value ? 'Отправить на модерацию' : 'В очередь'
   return editingFlyer.value?.status === 'rejected' ? 'На модерацию' : 'Сохранить'
 })
 const editingRejectNote = computed(() =>
@@ -208,6 +210,13 @@ function toggleChannel(c: Channel) {
   else form.channels.push(c)
 }
 
+function defaultPlace() {
+  const m = me.value
+  if (!m) return ''
+  if (m.orgType === 'group' || m.orgType === 'committee') return m.label
+  return ''
+}
+
 function resetForm() {
   files.value = null
   editingId.value = null
@@ -248,6 +257,7 @@ function closeEditor() {
 
 function openCreate() {
   resetForm()
+  form.place = defaultPlace()
   detail.value = null
   createOpen.value = true
 }
@@ -875,7 +885,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div class="flex justify-end gap-2 border-t border-[var(--desk-line)] p-4">
+        <div class="flex flex-wrap justify-end gap-2 border-t border-[var(--desk-line)] p-4">
           <button
             type="button"
             class="btn btn-outline"

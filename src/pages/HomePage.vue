@@ -54,7 +54,7 @@ const flyerInWork = computed(() => {
     (f.status === 'pending' || f.status === 'scheduled') && f.eventDate >= today
   ).length
 })
-const { channels, onlineCount } = useChannels()
+const { channels, onlineCount, error: channelsError, refresh: refreshChannels } = useChannels()
 const channelTotal = computed(() => channels.value.length || 3)
 
 function formatWhen(iso?: string) {
@@ -211,7 +211,7 @@ onMounted(async () => {
                 </span>
                 <div class="min-w-0 flex-1">
                   <p class="text-sm font-medium">
-                    {{ ch.name }}
+                    {{ channelMeta[ch.id]?.label || ch.name }}
                   </p>
                 </div>
                 <span
@@ -222,6 +222,27 @@ onMounted(async () => {
                 </span>
               </li>
             </ul>
+            <p
+              v-if="!channels.length && !channelsError"
+              class="text-sm text-[var(--desk-muted)]"
+            >
+              Загружаю…
+            </p>
+            <div
+              v-else-if="channelsError && !channels.length"
+              class="flex flex-col items-start gap-2"
+            >
+              <p class="text-sm text-ember-400">
+                {{ channelsError }}
+              </p>
+              <button
+                type="button"
+                class="btn btn-ghost btn-sm"
+                @click="refreshChannels"
+              >
+                Обновить
+              </button>
+            </div>
           </div>
 
           <div

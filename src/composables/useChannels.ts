@@ -38,8 +38,8 @@ async function fetchChannels() {
   loading.value = true
   inflight = (async () => {
     try {
-      const { isOperator } = useAuth()
-      if (!isOperator.value) {
+      const { isOperator, isMember } = useAuth()
+      if (!isOperator.value && !isMember.value) {
         channels.value = []
         error.value = null
         return

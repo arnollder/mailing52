@@ -206,3 +206,14 @@ export async function notifySiteChatDone(thread, message) {
     tag: `site-chat-${message.id}-done`
   })
 }
+
+export async function notifySiteChatRejected(thread, message) {
+  if (!thread.orgId) return { sent: 0 }
+  const note = String(message.rejectNote || '').trim()
+  return notifyOrg(thread.orgId, {
+    title: message.rejected ? 'Сообщение отклонено' : 'Снято отклонение',
+    body: (note || message.text || 'сообщение').slice(0, 120),
+    url: '/site',
+    tag: `site-chat-${message.id}-reject`
+  })
+}

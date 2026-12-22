@@ -79,6 +79,7 @@ html,
 body,
 #app {
   min-height: 100%;
+  height: 100%;
   background: var(--desk-bg);
   color: var(--desk-ink);
   font-family: var(--font-sans);
