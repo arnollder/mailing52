@@ -3,11 +3,12 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
-  mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync
+  mkdirSync, writeFileSync, existsSync, readdirSync, rmSync
 } from 'node:fs'
 import { resolve, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { moscowNow } from './schedule.mjs'
+import { readJsonFile, writeJsonFile, withLock } from './json-store.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -17,26 +18,29 @@ const FLYERS_FILES = resolve(DATA_DIR, 'flyers')
 
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const WINDOW_BY_DAYS = { 7: 'd7', 3: 'd3', 0: 'd0' }
+const AUTO_WINDOWS = ['d7', 'd3', 'd0']
 
 function loadList() {
-  try {
-    if (!existsSync(FLYERS_JSON)) return []
-    const raw = JSON.parse(readFileSync(FLYERS_JSON, 'utf8'))
-    return Array.isArray(raw) ? raw : []
-  } catch {
-    return []
+  const raw = readJsonFile(FLYERS_JSON, [])
+  if (!Array.isArray(raw)) {
+    throw Object.assign(new Error('битый json flyers.json — запись остановлена'), { status: 500 })
   }
+  return raw
 }
 
 function saveList(list) {
-  mkdirSync(DATA_DIR, { recursive: true })
-  writeFileSync(FLYERS_JSON, JSON.stringify(list, null, 2), 'utf8')
+  writeJsonFile(FLYERS_JSON, list)
+}
+
+function withFlyers(fn) {
+  return withLock(FLYERS_JSON, fn)
 }
 
 function publicFlyer(f) {
   if (!f) return null
+  const { imagePath: _imagePath, ...rest } = f
   return {
-    ...f,
+    ...rest,
     hasImage: Boolean(f.imagePath),
     imageUrl: f.imagePath ? `/api/flyers/${f.id}/image` : null,
     pendingManual: pendingChannels(f, 'manual', flyerDryRunEnabled())
@@ -70,7 +74,11 @@ export function resolveFlyerImagePath(flyer) {
 }
 
 function isValidYmd(ymd) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(String(ymd || ''))
+  const s = String(ymd || '')
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false
+  const [y, m, d] = s.split('-').map(Number)
+  const dt = new Date(Date.UTC(y, m - 1, d))
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d
 }
 
 function ymdToUtcMs(ymd) {
@@ -114,17 +122,12 @@ function channelSettled(result, dryRun) {
   return true
 }
 
-function markIsLive(v) {
-  return Boolean(v) && !(typeof v === 'object' && v.dryRun)
-}
-
-function markIsDry(v) {
-  return Boolean(v && typeof v === 'object' && v.dryRun)
-}
-
-function manualMarks(flyer) {
-  const marks = flyer.sentWindows?.manual
-  return Array.isArray(marks) ? marks : []
+function channelSettledAnywhere(flyer, channel, dryRun) {
+  const results = flyer.sendResults || {}
+  for (const window of [...AUTO_WINDOWS, 'manual']) {
+    if (channelSettled(results[window]?.[channel], dryRun)) return true
+  }
+  return false
 }
 
 /**
@@ -135,16 +138,13 @@ function pendingChannels(flyer, window, dryRun) {
   const channels = flyer.channels || []
   const prev = flyer.sendResults?.[window]
   if (prev && typeof prev === 'object' && Object.keys(prev).length) {
-    return channels.filter(c => !channelSettled(prev[c], dryRun))
+    return channels.filter(c => !channelSettled(prev[c], dryRun) && !channelSettledAnywhere(flyer, c, dryRun))
   }
   if (window === 'manual') {
-    const marks = manualMarks(flyer)
-    if (marks.some(markIsLive)) return []
-    if (dryRun && marks.some(markIsDry)) return []
-    return [...channels]
+    return channels.filter(c => !channelSettledAnywhere(flyer, c, dryRun))
   }
   if (windowConsumed(flyer, window, dryRun)) return []
-  return [...channels]
+  return channels.filter(c => !channelSettledAnywhere(flyer, c, dryRun))
 }
 
 export function flyerDryRunEnabled() {
@@ -187,12 +187,20 @@ export function buildFlyerCaption(window, flyer) {
   return lines.join('\n')
 }
 
-function validatePayload({ title, eventDate, caption, channels, hasFile }) {
+function validatePayload({ title, eventDate, channels }) {
   if (!title?.trim()) return 'нужно название'
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(eventDate || '')) return 'дата мероприятия YYYY-MM-DD'
+  if (!isValidYmd(eventDate)) return 'дата мероприятия YYYY-MM-DD'
   if (!Array.isArray(channels) || !channels.length) return 'выбери канал'
-  if (!hasFile && !String(caption || '').trim()) return 'нужен флаер и/или текст'
   return null
+}
+
+function markDueWindows(flyer, sentWindows, dryRun, nowIso, todayYmd) {
+  const days = daysUntilEvent(flyer.eventDate, todayYmd)
+  if (!Number.isFinite(days)) return
+  const stamp = dryRun ? { at: nowIso, dryRun: true } : nowIso
+  if (days <= 7) sentWindows.d7 = sentWindows.d7 || stamp
+  if (days <= 3) sentWindows.d3 = sentWindows.d3 || stamp
+  if (days <= 0) sentWindows.d0 = sentWindows.d0 || stamp
 }
 
 /**
@@ -210,101 +218,103 @@ function validatePayload({ title, eventDate, caption, channels, hasFile }) {
  *   status?: string
  * }} input
  */
-export function createFlyer(input) {
-  const err = validatePayload({
-    title: input.title,
-    eventDate: input.eventDate,
-    caption: input.caption,
-    channels: input.channels,
-    hasFile: Boolean(input.file?.buffer?.length)
+export async function createFlyer(input) {
+  return withFlyers(() => {
+    const err = validatePayload({
+      title: input.title,
+      eventDate: input.eventDate,
+      channels: input.channels
+    })
+    if (err) throw Object.assign(new Error(err), { status: 400 })
+
+    if (input.file?.buffer?.length) {
+      const mime = input.file.mime || ''
+      const okExt = /\.(jpe?g|png|webp|gif)$/i.test(input.file.filename || '')
+      const okMime = ALLOWED_MIME.has(mime)
+      if (mime && mime !== 'application/octet-stream' && !okMime) {
+        throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
+      }
+      if (!okMime && !okExt) {
+        throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
+      }
+    }
+
+    const id = randomUUID().slice(0, 8)
+    const now = new Date().toISOString()
+    let imagePath = null
+
+    if (input.file?.buffer?.length) {
+      const dir = join(FLYERS_FILES, id)
+      mkdirSync(dir, { recursive: true })
+      const ext = extname(input.file.filename) || mimeExt(input.file.mime) || '.jpg'
+      const name = `flyer${ext}`
+      writeFileSync(join(dir, name), input.file.buffer)
+      imagePath = `data/flyers/${id}/${name}`
+    }
+
+    const role = input.createdByRole || 'operator'
+    const status = input.status || (role === 'member' ? 'pending' : 'scheduled')
+
+    const flyer = {
+      id,
+      title: input.title.trim(),
+      type: input.type || 'other',
+      eventDate: input.eventDate,
+      place: String(input.place || '').trim(),
+      caption: String(input.caption || '').trim(),
+      channels: input.channels,
+      status,
+      orgId: input.orgId || null,
+      orgLabel: input.orgLabel || null,
+      createdByRole: role,
+      moderation: null,
+      imagePath,
+      sentWindows: {},
+      sendResults: {},
+      createdAt: now,
+      updatedAt: now
+    }
+
+    const list = loadList()
+    list.unshift(flyer)
+    saveList(list)
+    return publicFlyer(flyer)
   })
-  if (err) throw Object.assign(new Error(err), { status: 400 })
-
-  if (input.file?.buffer?.length) {
-    const mime = input.file.mime || ''
-    const okExt = /\.(jpe?g|png|webp|gif)$/i.test(input.file.filename || '')
-    const okMime = ALLOWED_MIME.has(mime)
-    if (mime && mime !== 'application/octet-stream' && !okMime) {
-      throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
-    }
-    if (!okMime && !okExt) {
-      throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
-    }
-  }
-
-  const id = randomUUID().slice(0, 8)
-  const now = new Date().toISOString()
-  let imagePath = null
-
-  if (input.file?.buffer?.length) {
-    const dir = join(FLYERS_FILES, id)
-    mkdirSync(dir, { recursive: true })
-    const ext = extname(input.file.filename) || mimeExt(input.file.mime) || '.jpg'
-    const name = `flyer${ext}`
-    writeFileSync(join(dir, name), input.file.buffer)
-    imagePath = `data/flyers/${id}/${name}`
-  }
-
-  const role = input.createdByRole || 'operator'
-  const status = input.status || (role === 'member' ? 'pending' : 'scheduled')
-
-  const flyer = {
-    id,
-    title: input.title.trim(),
-    type: input.type || 'other',
-    eventDate: input.eventDate,
-    place: String(input.place || '').trim(),
-    caption: String(input.caption || '').trim(),
-    channels: input.channels,
-    status,
-    orgId: input.orgId || null,
-    orgLabel: input.orgLabel || null,
-    createdByRole: role,
-    moderation: null,
-    imagePath,
-    sentWindows: {},
-    sendResults: {},
-    createdAt: now,
-    updatedAt: now
-  }
-
-  const list = loadList()
-  list.unshift(flyer)
-  saveList(list)
-  return publicFlyer(flyer)
 }
 
 /**
  * @param {string} id
  * @param {{ action: 'approve'|'reject', note?: string, by: string }} opts
  */
-export function moderateFlyer(id, opts) {
-  const list = loadList()
-  const i = list.findIndex(f => f.id === id)
-  if (i < 0) return null
-  const prev = list[i]
-  if (prev.status !== 'pending') {
-    throw Object.assign(new Error('уже обработан'), { status: 400 })
-  }
-  const note = String(opts.note || '').trim()
-  if (opts.action === 'reject' && !note) {
-    throw Object.assign(new Error('укажи причину отклонения'), { status: 400 })
-  }
-  const now = new Date().toISOString()
-  const next = {
-    ...prev,
-    status: opts.action === 'approve' ? 'scheduled' : 'rejected',
-    moderation: {
-      by: opts.by,
-      at: now,
-      note,
-      action: opts.action
-    },
-    updatedAt: now
-  }
-  list[i] = next
-  saveList(list)
-  return publicFlyer(next)
+export async function moderateFlyer(id, opts) {
+  return withFlyers(() => {
+    const list = loadList()
+    const i = list.findIndex(f => f.id === id)
+    if (i < 0) return null
+    const prev = list[i]
+    if (prev.status !== 'pending') {
+      throw Object.assign(new Error('уже обработан'), { status: 400 })
+    }
+    const note = String(opts.note || '').trim()
+    if (opts.action === 'reject' && !note) {
+      throw Object.assign(new Error('укажи причину отклонения'), { status: 400 })
+    }
+    const now = new Date().toISOString()
+    const next = {
+      ...prev,
+      status: opts.action === 'approve' ? 'scheduled' : 'rejected',
+      moderation: {
+        by: opts.by,
+        at: now,
+        note,
+        action: opts.action
+      },
+      updatedAt: now
+    }
+    list[i] = next
+    saveList(list)
+    return publicFlyer(next)
+  })
 }
 
 function mimeExt(mime) {
@@ -328,92 +338,101 @@ function mimeExt(mime) {
  *   resubmitStatus?: 'pending' | 'scheduled' | null
  * }} input
  */
-export function updateFlyer(id, input) {
-  const list = loadList()
-  const i = list.findIndex(f => f.id === id)
-  if (i < 0) return null
-  const prev = list[i]
+export async function updateFlyer(id, input) {
+  return withFlyers(() => {
+    const list = loadList()
+    const i = list.findIndex(f => f.id === id)
+    if (i < 0) return null
+    const prev = list[i]
 
-  const title = input.title !== undefined ? input.title : prev.title
-  const eventDate = input.eventDate !== undefined ? input.eventDate : prev.eventDate
-  const caption = input.caption !== undefined ? input.caption : prev.caption
-  const channels = input.channels !== undefined ? input.channels : prev.channels
-  const hasNewFile = Boolean(input.file?.buffer?.length)
-  const hasFile = hasNewFile || Boolean(prev.imagePath)
+    const title = input.title !== undefined ? input.title : prev.title
+    const eventDate = input.eventDate !== undefined ? input.eventDate : prev.eventDate
+    const caption = input.caption !== undefined ? input.caption : prev.caption
+    const channels = input.channels !== undefined ? input.channels : prev.channels
+    const hasNewFile = Boolean(input.file?.buffer?.length)
 
-  const err = validatePayload({
-    title,
-    eventDate,
-    caption,
-    channels,
-    hasFile
+    const err = validatePayload({
+      title,
+      eventDate,
+      channels
+    })
+    if (err) throw Object.assign(new Error(err), { status: 400 })
+
+    if (hasNewFile) {
+      const mime = input.file.mime || ''
+      const okExt = /\.(jpe?g|png|webp|gif)$/i.test(input.file.filename || '')
+      const okMime = ALLOWED_MIME.has(mime)
+      if (mime && mime !== 'application/octet-stream' && !okMime) {
+        throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
+      }
+      if (!okMime && !okExt) {
+        throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
+      }
+    }
+
+    let imagePath = prev.imagePath || null
+    if (hasNewFile) {
+      try { removeFlyerDir(id) } catch { /* ignore */ }
+      const dir = join(FLYERS_FILES, id)
+      mkdirSync(dir, { recursive: true })
+      const ext = extname(input.file.filename) || mimeExt(input.file.mime) || '.jpg'
+      const name = `flyer${ext}`
+      writeFileSync(join(dir, name), input.file.buffer)
+      imagePath = `data/flyers/${id}/${name}`
+    }
+
+    /** @type {Record<string, unknown>} */
+    const next = {
+      ...prev,
+      title: String(title).trim(),
+      type: input.type !== undefined ? (input.type || 'other') : prev.type,
+      eventDate,
+      place: input.place !== undefined ? String(input.place || '').trim() : prev.place,
+      caption: String(caption || '').trim(),
+      channels,
+      imagePath,
+      updatedAt: new Date().toISOString()
+    }
+
+    if (String(eventDate) !== String(prev.eventDate)) {
+      next.sentWindows = {}
+      next.sendResults = {}
+      if (prev.status === 'sent') next.status = 'scheduled'
+    }
+
+    // отклонённый → снова на модерацию / в очередь
+    if (prev.status === 'rejected' && input.resubmitStatus) {
+      next.status = input.resubmitStatus
+      next.moderation = null
+    }
+
+    list[i] = next
+    saveList(list)
+    return publicFlyer(next)
   })
-  if (err) throw Object.assign(new Error(err), { status: 400 })
+}
 
-  if (hasNewFile) {
-    const mime = input.file.mime || ''
-    const okExt = /\.(jpe?g|png|webp|gif)$/i.test(input.file.filename || '')
-    const okMime = ALLOWED_MIME.has(mime)
-    if (mime && mime !== 'application/octet-stream' && !okMime) {
-      throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
-    }
-    if (!okMime && !okExt) {
-      throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
-    }
-  }
+export async function cancelFlyer(id) {
+  return withFlyers(() => {
+    const list = loadList()
+    const i = list.findIndex(f => f.id === id)
+    if (i < 0) return null
+    list[i] = { ...list[i], status: 'cancelled', updatedAt: new Date().toISOString() }
+    saveList(list)
+    return publicFlyer(list[i])
+  })
+}
 
-  let imagePath = prev.imagePath || null
-  if (hasNewFile) {
+export async function deleteFlyer(id) {
+  return withFlyers(() => {
+    const list = loadList()
+    const i = list.findIndex(f => f.id === id)
+    if (i < 0) return false
+    const [removed] = list.splice(i, 1)
+    saveList(list)
     try { removeFlyerDir(id) } catch { /* ignore */ }
-    const dir = join(FLYERS_FILES, id)
-    mkdirSync(dir, { recursive: true })
-    const ext = extname(input.file.filename) || mimeExt(input.file.mime) || '.jpg'
-    const name = `flyer${ext}`
-    writeFileSync(join(dir, name), input.file.buffer)
-    imagePath = `data/flyers/${id}/${name}`
-  }
-
-  /** @type {Record<string, unknown>} */
-  const next = {
-    ...prev,
-    title: String(title).trim(),
-    type: input.type !== undefined ? (input.type || 'other') : prev.type,
-    eventDate,
-    place: input.place !== undefined ? String(input.place || '').trim() : prev.place,
-    caption: String(caption || '').trim(),
-    channels,
-    imagePath,
-    updatedAt: new Date().toISOString()
-  }
-
-  // отклонённый → снова на модерацию / в очередь
-  if (prev.status === 'rejected' && input.resubmitStatus) {
-    next.status = input.resubmitStatus
-    next.moderation = null
-  }
-
-  list[i] = next
-  saveList(list)
-  return publicFlyer(next)
-}
-
-export function cancelFlyer(id) {
-  const list = loadList()
-  const i = list.findIndex(f => f.id === id)
-  if (i < 0) return null
-  list[i] = { ...list[i], status: 'cancelled', updatedAt: new Date().toISOString() }
-  saveList(list)
-  return publicFlyer(list[i])
-}
-
-export function deleteFlyer(id) {
-  const list = loadList()
-  const i = list.findIndex(f => f.id === id)
-  if (i < 0) return false
-  const [removed] = list.splice(i, 1)
-  saveList(list)
-  try { removeFlyerDir(id) } catch { /* ignore */ }
-  return Boolean(removed)
+    return Boolean(removed)
+  })
 }
 
 /**
@@ -421,93 +440,117 @@ export function deleteFlyer(id) {
  * @param {{ dryRun?: boolean }} [opts]
  */
 export async function sendFlyerById(id, window, sendFn, opts = {}) {
-  const list = loadList()
-  const i = list.findIndex(f => f.id === id)
-  if (i < 0) throw Object.assign(new Error('флаер не найден'), { status: 404 })
-  const flyer = list[i]
-  if (flyer.status === 'cancelled' || flyer.status === 'rejected') {
-    throw Object.assign(new Error('флаер отменён или отклонён'), { status: 400 })
-  }
-  if (flyer.status === 'pending') {
-    throw Object.assign(new Error('флаер ещё на модерации'), { status: 400 })
-  }
-  if (flyer.status === 'sent') {
-    throw Object.assign(new Error('флаер уже отправлен'), { status: 400 })
-  }
-  if (String(flyer.eventDate || '') < moscowNow().ymd) {
-    throw Object.assign(new Error('дата события уже прошла'), { status: 400 })
-  }
+  return withFlyers(async () => {
+    const list = loadList()
+    const i = list.findIndex(f => f.id === id)
+    if (i < 0) throw Object.assign(new Error('флаер не найден'), { status: 404 })
+    const flyer = list[i]
+    if (flyer.status === 'cancelled' || flyer.status === 'rejected') {
+      throw Object.assign(new Error('флаер отменён или отклонён'), { status: 400 })
+    }
+    if (flyer.status === 'pending') {
+      throw Object.assign(new Error('флаер ещё на модерации'), { status: 400 })
+    }
+    if (flyer.status === 'sent') {
+      throw Object.assign(new Error('флаер уже отправлен'), { status: 400 })
+    }
+    if (String(flyer.eventDate || '') < moscowNow().ymd) {
+      throw Object.assign(new Error('дата события уже прошла'), { status: 400 })
+    }
 
-  const dryRun = Boolean(opts.dryRun)
-  const pending = pendingChannels(flyer, window, dryRun)
-  if (!pending.length) {
-    throw Object.assign(new Error('флаер уже отправлен'), { status: 400 })
-  }
+    const dryRun = Boolean(opts.dryRun)
+    const pending = pendingChannels(flyer, window, dryRun)
+    if (!pending.length) {
+      throw Object.assign(new Error('флаер уже отправлен'), { status: 400 })
+    }
 
-  const text = buildFlyerCaption(window, flyer)
-  const imageAbs = resolveFlyerImagePath(flyer)
-  const imagePath = imageAbs || null
+    const text = buildFlyerCaption(window, flyer)
+    const imageAbs = resolveFlyerImagePath(flyer)
+    const imagePath = imageAbs || null
 
-  if (!imagePath && !String(flyer.caption || '').trim() && !flyer.title) {
-    throw Object.assign(new Error('нечего отправлять'), { status: 400 })
-  }
+    if (!String(flyer.title || '').trim() && !String(flyer.caption || '').trim() && !imagePath) {
+      throw Object.assign(new Error('нечего отправлять'), { status: 400 })
+    }
 
-  let attempt
-  if (dryRun) {
-    attempt = Object.fromEntries(
-      pending.map(c => [c, { ok: true, dryRun: true }])
+    let attempt
+    if (dryRun) {
+      attempt = Object.fromEntries(
+        pending.map(c => [c, { ok: true, dryRun: true }])
+      )
+    } else {
+      attempt = await sendFn({
+        text,
+        imagePath,
+        channels: pending
+      }) || {}
+      for (const c of pending) {
+        if (!attempt[c]) attempt[c] = { ok: false, error: 'нет результата' }
+      }
+    }
+
+    const fresh = loadList()
+    const fi = fresh.findIndex(f => f.id === id)
+    if (fi < 0) throw Object.assign(new Error('флаер не найден'), { status: 404 })
+    const current = fresh[fi]
+
+    const merged = { ...(current.sendResults?.[window] || {}), ...attempt }
+    const results = Object.fromEntries(
+      current.channels.map(c => [c, merged[c] || attempt[c] || { ok: false, error: 'нет результата' }])
     )
-  } else {
-    attempt = await sendFn({
+    const anyOk = Object.values(attempt).some(r => r?.ok)
+    const allOk = current.channels.every(c => channelSettled(merged[c], dryRun) || channelSettledAnywhere({
+      ...current,
+      sendResults: { ...(current.sendResults || {}), [window]: merged }
+    }, c, dryRun))
+    const sentWindows = { ...(current.sentWindows || {}) }
+    const sendResults = { ...(current.sendResults || {}), [window]: merged }
+    const nowIso = new Date().toISOString()
+    const today = moscowNow().ymd
+
+    // Автоокна: помечаем только allOk (или dry-run allOk). Partial — без метки, чтобы можно было дожать.
+    // Dry-run метка не блокирует боевую отправку позже (см. windowConsumed).
+    if (window === 'manual') {
+      if (anyOk) {
+        sentWindows.manual = [...(sentWindows.manual || []), dryRun ? { at: nowIso, dryRun: true } : nowIso]
+      }
+      if (allOk) markDueWindows(current, sentWindows, dryRun, nowIso, today)
+    } else if (allOk) {
+      sentWindows[window] = dryRun ? { at: nowIso, dryRun: true } : nowIso
+    }
+
+    let status = current.status
+    const d0Done = windowConsumed({ sentWindows }, 'd0', false)
+    if (!dryRun && allOk && (window === 'd0' || d0Done || daysUntilEvent(current.eventDate, today) <= 0)) {
+      status = 'sent'
+    }
+    fresh[fi] = {
+      ...current,
+      sentWindows,
+      sendResults,
+      status,
+      updatedAt: nowIso
+    }
+    saveList(fresh)
+
+    return {
+      ok: anyOk,
+      allOk,
+      dryRun,
+      results,
+      flyer: publicFlyer(fresh[fi]),
       text,
-      imagePath,
-      channels: pending
-    }) || {}
-    for (const c of pending) {
-      if (!attempt[c]) attempt[c] = { ok: false, error: 'нет результата' }
+      window
     }
-  }
+  })
+}
 
-  const merged = { ...(flyer.sendResults?.[window] || {}), ...attempt }
-  const results = Object.fromEntries(
-    flyer.channels.map(c => [c, merged[c] || attempt[c] || { ok: false, error: 'нет результата' }])
-  )
-  const anyOk = Object.values(attempt).some(r => r?.ok)
-  const allOk = flyer.channels.every(c => channelSettled(merged[c], dryRun))
-  const sentWindows = { ...(flyer.sentWindows || {}) }
-  const sendResults = { ...(flyer.sendResults || {}), [window]: merged }
-  const nowIso = new Date().toISOString()
-
-  // Автоокна: помечаем только allOk (или dry-run allOk). Partial — без метки, чтобы можно было дожать.
-  // Dry-run метка не блокирует боевую отправку позже (см. windowConsumed).
-  if (window === 'manual') {
-    if (anyOk) {
-      sentWindows.manual = [...(sentWindows.manual || []), dryRun ? { at: nowIso, dryRun: true } : nowIso]
-    }
-  } else if (allOk) {
-    sentWindows[window] = dryRun ? { at: nowIso, dryRun: true } : nowIso
-  }
-
-  let status = flyer.status
-  if (window === 'd0' && allOk && !dryRun) status = 'sent'
-  list[i] = {
-    ...flyer,
-    sentWindows,
-    sendResults,
-    status,
-    updatedAt: nowIso
-  }
-  saveList(list)
-
-  return {
-    ok: anyOk,
-    allOk,
-    dryRun,
-    results,
-    flyer: publicFlyer(list[i]),
-    text,
-    window
-  }
+function dueWindowForFlyer(flyer, today, dryRun) {
+  const days = daysUntilEvent(flyer.eventDate, today)
+  const key = windowKeyForDays(days)
+  if (!key) return null
+  if (windowConsumed(flyer, key, dryRun)) return null
+  if (!pendingChannels(flyer, key, dryRun).length) return null
+  return key
 }
 
 /**
@@ -523,12 +566,9 @@ export async function processFlyerWindows(sendFn, opts = {}) {
 
   for (const f of list) {
     if (f.status !== 'scheduled') continue
-    const days = daysUntilEvent(f.eventDate, today)
-    const key = windowKeyForDays(days)
+    const key = dueWindowForFlyer(f, today, dryRun)
     if (!key) continue
-    if (windowConsumed(f, key, dryRun)) continue
-    if (!pendingChannels(f, key, dryRun).length) continue
-    due.push({ id: f.id, window: key, days, title: f.title })
+    due.push({ id: f.id, window: key, days: daysUntilEvent(f.eventDate, today), title: f.title })
   }
 
   due.sort((a, b) => a.days - b.days || a.title.localeCompare(b.title, 'ru'))
@@ -553,58 +593,60 @@ export async function processFlyerWindows(sendFn, opts = {}) {
  * Картинки флаеров с диска — на следующий день после eventDate (МСК) и позже.
  * Метаданные флаера оставляем, imagePath обнуляем. Сиротские папки тоже.
  */
-export function purgeExpiredFlyerImages(todayYmd = moscowNow().ymd) {
-  const list = loadList()
-  const knownIds = new Set(list.map(f => f.id).filter(Boolean))
-  let purged = 0
-  let orphans = 0
-  let changed = false
-  const nowIso = new Date().toISOString()
+export async function purgeExpiredFlyerImages(todayYmd = moscowNow().ymd) {
+  return withFlyers(() => {
+    const list = loadList()
+    const knownIds = new Set(list.map(f => f.id).filter(Boolean))
+    let purged = 0
+    let orphans = 0
+    let changed = false
+    const nowIso = new Date().toISOString()
 
-  for (let i = 0; i < list.length; i++) {
-    const f = list[i]
-    if (!f?.id) continue
-    const dirExists = existsSync(join(FLYERS_FILES, f.id))
-    if (!f.imagePath && !dirExists) continue
-    if (!flyerImageExpired(f.eventDate, todayYmd)) continue
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i]
+      if (!f?.id) continue
+      const dirExists = existsSync(join(FLYERS_FILES, f.id))
+      if (!f.imagePath && !dirExists) continue
+      if (!flyerImageExpired(f.eventDate, todayYmd)) continue
+
+      try {
+        removeFlyerDir(f.id)
+      } catch (err) {
+        console.warn('[flyers] purge fail', f.id, err instanceof Error ? err.message : err)
+        continue
+      }
+
+      if (f.imagePath) {
+        list[i] = {
+          ...f,
+          imagePath: null,
+          imagePurgedAt: nowIso,
+          updatedAt: nowIso
+        }
+        changed = true
+      }
+      purged += 1
+    }
 
     try {
-      removeFlyerDir(f.id)
-    } catch (err) {
-      console.warn('[flyers] purge fail', f.id, err instanceof Error ? err.message : err)
-      continue
-    }
-
-    if (f.imagePath) {
-      list[i] = {
-        ...f,
-        imagePath: null,
-        imagePurgedAt: nowIso,
-        updatedAt: nowIso
-      }
-      changed = true
-    }
-    purged += 1
-  }
-
-  try {
-    if (existsSync(FLYERS_FILES)) {
-      for (const name of readdirSync(FLYERS_FILES)) {
-        if (!name || name.startsWith('.') || knownIds.has(name)) continue
-        try {
-          removeFlyerDir(name)
-          orphans += 1
-        } catch (err) {
-          console.warn('[flyers] orphan purge fail', name, err instanceof Error ? err.message : err)
+      if (existsSync(FLYERS_FILES)) {
+        for (const name of readdirSync(FLYERS_FILES)) {
+          if (!name || name.startsWith('.') || knownIds.has(name)) continue
+          try {
+            removeFlyerDir(name)
+            orphans += 1
+          } catch (err) {
+            console.warn('[flyers] orphan purge fail', name, err instanceof Error ? err.message : err)
+          }
         }
       }
+    } catch (err) {
+      console.warn('[flyers] orphan scan fail', err instanceof Error ? err.message : err)
     }
-  } catch (err) {
-    console.warn('[flyers] orphan scan fail', err instanceof Error ? err.message : err)
-  }
 
-  if (changed) saveList(list)
-  return { ok: true, today: todayYmd, purged, orphans }
+    if (changed) saveList(list)
+    return { ok: true, today: todayYmd, purged, orphans }
+  })
 }
 
 export { FLYERS_FILES }

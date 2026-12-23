@@ -43,7 +43,8 @@ const statusRu: Record<string, string> = {
   pending: 'на модерации',
   approved: 'одобрено',
   rejected: 'отклонено',
-  sent: 'отправлено'
+  sent: 'отправлено',
+  failed: 'не ушло'
 }
 
 function toggleChannel(c: Channel) {

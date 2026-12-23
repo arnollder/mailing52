@@ -2,9 +2,9 @@
  * Предложения срочных сообщений + модерация.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readJsonFile, writeJsonFile, withLock } from './json-store.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -12,18 +12,19 @@ const DATA = resolve(ROOT, 'data')
 const JSON_PATH = resolve(DATA, 'urgent-proposals.json')
 
 function loadList() {
-  try {
-    if (!existsSync(JSON_PATH)) return []
-    const raw = JSON.parse(readFileSync(JSON_PATH, 'utf8'))
-    return Array.isArray(raw) ? raw : []
-  } catch {
-    return []
+  const raw = readJsonFile(JSON_PATH, [])
+  if (!Array.isArray(raw)) {
+    throw Object.assign(new Error('битый json urgent-proposals.json — запись остановлена'), { status: 500 })
   }
+  return raw
 }
 
 function saveList(list) {
-  mkdirSync(DATA, { recursive: true })
-  writeFileSync(JSON_PATH, JSON.stringify(list, null, 2), 'utf8')
+  writeJsonFile(JSON_PATH, list)
+}
+
+function withUrgent(fn) {
+  return withLock(JSON_PATH, fn)
 }
 
 export function listUrgentProposals({ orgId, role } = {}) {
@@ -39,7 +40,11 @@ export function getUrgentProposal(id) {
 /**
  * @param {{ text: string, channels: string[], orgId: string, orgLabel: string, createdByRole: string, status?: string }} input
  */
-export function createUrgentProposal(input) {
+export async function createUrgentProposal(input) {
+  return withUrgent(() => createUrgentProposalLocked(input))
+}
+
+function createUrgentProposalLocked(input) {
   const text = String(input.text || '').trim()
   if (text.length < 5) throw Object.assign(new Error('Текст слишком короткий'), { status: 400 })
   if (!Array.isArray(input.channels) || !input.channels.length) {
@@ -69,7 +74,11 @@ export function createUrgentProposal(input) {
   return item
 }
 
-export function updateUrgentProposal(id, patch) {
+export async function updateUrgentProposal(id, patch) {
+  return withUrgent(() => updateUrgentProposalLocked(id, patch))
+}
+
+function updateUrgentProposalLocked(id, patch) {
   const list = loadList()
   const i = list.findIndex(x => x.id === id)
   if (i < 0) return null
@@ -83,21 +92,26 @@ export function updateUrgentProposal(id, patch) {
   return next
 }
 
-export function moderateUrgent(id, { action, note, text, channels, by }) {
-  const item = getUrgentProposal(id)
-  if (!item) return null
-  if (item.status !== 'pending' && action !== 'edit') {
-    throw Object.assign(new Error('уже обработано'), { status: 400 })
-  }
-  const patch = {
-    moderation: { by, at: new Date().toISOString(), note: note || '', action }
-  }
-  if (text !== undefined) patch.text = String(text).trim()
-  if (channels !== undefined) patch.channels = channels
-  if (action === 'reject') patch.status = 'rejected'
-  if (action === 'approve') patch.status = 'approved'
-  if (action === 'edit') {
-    /* только правки, статус не трогаем */
-  }
-  return updateUrgentProposal(id, patch)
+export async function moderateUrgent(id, { action, note, text, channels, by }) {
+  return withUrgent(() => {
+    const item = loadList().find(i => i.id === id) || null
+    if (!item) return null
+    if (item.status !== 'pending' && action !== 'edit') {
+      throw Object.assign(new Error('уже обработано'), { status: 400 })
+    }
+    if (action === 'approve' && item.status === 'approved') {
+      throw Object.assign(new Error('уже обработано'), { status: 400 })
+    }
+    const patch = {
+      moderation: { by, at: new Date().toISOString(), note: note || '', action }
+    }
+    if (text !== undefined) patch.text = String(text).trim()
+    if (channels !== undefined) patch.channels = channels
+    if (action === 'reject') patch.status = 'rejected'
+    if (action === 'approve') patch.status = 'approved'
+    if (action === 'edit') {
+      /* только правки, статус не трогаем */
+    }
+    return updateUrgentProposalLocked(id, patch)
+  })
 }

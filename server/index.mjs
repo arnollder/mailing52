@@ -61,7 +61,9 @@ import {
 import { parseMultipart, parseMultipartFiles } from './multipart.mjs'
 import {
   addMessage as addSiteMessage,
+  canAccessChatFile,
   canAccessThread,
+  deleteMessage as deleteSiteMessage,
   ensureThread,
   getThread,
   listMessages as listSiteMessages,
@@ -89,6 +91,39 @@ function json(res, status, body) {
     'Content-Length': Buffer.byteLength(raw)
   })
   res.end(raw)
+}
+
+function parseJsonBody(raw) {
+  if (!raw) return {}
+  try {
+    const body = JSON.parse(raw)
+    return body && typeof body === 'object' ? body : {}
+  } catch {
+    throw Object.assign(new Error('кривой json'), { status: 400 })
+  }
+}
+
+function publicSendResults(results) {
+  if (!results || typeof results !== 'object') return results
+  if (results.meditation || results.schedule) {
+    return {
+      meditation: publicSendResults(results.meditation),
+      schedule: publicSendResults(results.schedule)
+    }
+  }
+  const out = {}
+  for (const [key, value] of Object.entries(results)) {
+    if (!value || typeof value !== 'object') {
+      out[key] = value
+      continue
+    }
+    out[key] = {
+      ok: Boolean(value.ok),
+      ...(value.dryRun ? { dryRun: true } : {}),
+      ...(value.ok ? {} : { error: value.error || 'ошибка отправки' })
+    }
+  }
+  return out
 }
 
 function readBody(req) {
@@ -369,6 +404,7 @@ async function dispatchChannels(payload, channels) {
 }
 
 const server = createServer(async (req, res) => {
+  try {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
 
   if (req.method === 'GET' && url.pathname === '/api/health') {
@@ -382,8 +418,7 @@ const server = createServer(async (req, res) => {
       whatsapp: {
         configured: wa.hasGroupJid,
         status: wa.status,
-        open: wa.open,
-        lastError: wa.lastError
+        open: wa.open
       }
     })
   }
@@ -411,9 +446,9 @@ const server = createServer(async (req, res) => {
     if (!principal) return
     try {
       const raw = await readBody(req)
-      const body = raw ? JSON.parse(raw) : {}
+      const body = parseJsonBody(raw)
       const sub = body.subscription || body
-      upsertPushSubscription({
+      await upsertPushSubscription({
         endpoint: sub.endpoint,
         keys: sub.keys,
         orgId: principal.orgId,
@@ -434,9 +469,9 @@ const server = createServer(async (req, res) => {
     if (!principal) return
     try {
       const raw = await readBody(req)
-      const body = raw ? JSON.parse(raw) : {}
+      const body = parseJsonBody(raw)
       const endpoint = body.endpoint || body.subscription?.endpoint
-      removePushSubscription(endpoint)
+      await removePushSubscription(endpoint)
       return json(res, 200, { ok: true })
     } catch (err) {
       return json(res, 400, {
@@ -627,7 +662,7 @@ const server = createServer(async (req, res) => {
     if (!principal) return
     try {
       const raw = await readBody(req)
-      const body = raw ? JSON.parse(raw) : {}
+      const body = parseJsonBody(raw)
       const text = typeof body.text === 'string' ? body.text.trim() : ''
       const channels = Array.isArray(body.channels)
         ? body.channels.filter(c => ALLOWED_CHANNELS.has(c))
@@ -644,21 +679,21 @@ const server = createServer(async (req, res) => {
       const results = await dispatchChannels(outgoing, channels)
       const anyOk = Object.values(results).some(r => r && r.ok)
       const allOk = channels.every(c => results[c]?.ok)
-      const item = createUrgentProposal({
+      const item = await createUrgentProposal({
         text,
         channels,
         orgId: principal.orgId,
         orgLabel: principal.label,
         createdByRole: principal.role,
-        status: allOk ? 'sent' : (anyOk ? 'sent' : 'rejected')
+        status: anyOk ? 'sent' : 'failed'
       })
-      updateUrgentProposal(item.id, { sendResults: results, status: anyOk ? 'sent' : 'rejected' })
+      await updateUrgentProposal(item.id, { sendResults: publicSendResults(results), status: anyOk ? 'sent' : 'failed' })
 
       return json(res, anyOk ? 200 : 502, {
         itemId: item.id,
         ok: anyOk,
         allOk,
-        results
+        results: publicSendResults(results)
       })
     } catch (err) {
       return json(res, 500, {
@@ -676,8 +711,8 @@ const server = createServer(async (req, res) => {
     const action = urgentModMatch[2]
     try {
       const raw = await readBody(req)
-      const body = raw ? JSON.parse(raw) : {}
-      let item = moderateUrgent(id, {
+      const body = parseJsonBody(raw)
+      let item = await moderateUrgent(id, {
         action,
         note: body.note || '',
         text: body.text,
@@ -691,12 +726,12 @@ const server = createServer(async (req, res) => {
       if (action === 'approve') {
         const results = await dispatchChannels(withOrgPrefix(item.text, item.orgLabel), item.channels)
         const anyOk = Object.values(results).some(r => r && r.ok)
-        item = updateUrgentProposal(id, {
-          sendResults: results,
-          status: anyOk ? 'sent' : 'rejected'
+        item = await updateUrgentProposal(id, {
+          sendResults: publicSendResults(results),
+          status: anyOk ? 'sent' : 'failed'
         })
         notifyUrgentStatus(item, anyOk ? 'отправлено' : 'ошибка отправки').catch(() => {})
-        return json(res, anyOk ? 200 : 502, { ok: anyOk, item, results })
+        return json(res, anyOk ? 200 : 502, { ok: anyOk, item, results: publicSendResults(results) })
       }
 
       notifyUrgentStatus(item, 'отклонено').catch(() => {})
@@ -771,7 +806,7 @@ const server = createServer(async (req, res) => {
     if (!requireMail(req, res)) return
     try {
       const raw = await readBody(req)
-      const body = raw ? JSON.parse(raw) : {}
+      const body = parseJsonBody(raw)
       const channels = Array.isArray(body.channels)
         ? body.channels.filter(c => ALLOWED_CHANNELS.has(c))
         : ['telegram', 'max', 'whatsapp']
@@ -785,7 +820,7 @@ const server = createServer(async (req, res) => {
         trigger: body.trigger === 'cron' ? 'cron' : 'manual',
         dryRun
       })
-      return json(res, out.ok ? 200 : 502, out)
+      return json(res, out.ok ? 200 : 502, { ...out, results: publicSendResults(out.results) })
     } catch (err) {
       return json(res, 500, {
         ok: false,
@@ -826,7 +861,7 @@ const server = createServer(async (req, res) => {
     res.writeHead(200, {
       'Content-Type': type,
       'Content-Length': buf.length,
-      'Cache-Control': 'private, max-age=3600'
+      'Cache-Control': 'private, no-store'
     })
     return res.end(buf)
   }
@@ -836,7 +871,7 @@ const server = createServer(async (req, res) => {
     if (!principal) return
     try {
       const { fields, file } = await parseMultipart(req)
-      const flyer = createFlyer({
+      const flyer = await createFlyer({
         title: fields.title || '',
         eventDate: fields.eventDate || '',
         caption: fields.caption || '',
@@ -869,8 +904,8 @@ const server = createServer(async (req, res) => {
     if (!principal) return
     try {
       const raw = await readBody(req)
-      const body = raw ? JSON.parse(raw) : {}
-      const flyer = moderateFlyer(flyerModMatch[1], {
+      const body = parseJsonBody(raw)
+      const flyer = await moderateFlyer(flyerModMatch[1], {
         action: flyerModMatch[2],
         note: body.note || '',
         by: principal.label
@@ -902,7 +937,7 @@ const server = createServer(async (req, res) => {
       if (out.flyer) {
         notifyFlyerStatus(out.flyer, out.ok ? 'отправлен' : 'ошибка отправки').catch(() => {})
       }
-      return json(res, out.ok ? 200 : 502, out)
+      return json(res, out.ok ? 200 : 502, { ...out, results: publicSendResults(out.results) })
     } catch (err) {
       return json(res, err?.status || 500, {
         ok: false,
@@ -939,7 +974,7 @@ const server = createServer(async (req, res) => {
       }
       try {
         const { fields, file } = await parseMultipart(req)
-        const flyer = updateFlyer(id, {
+        const flyer = await updateFlyer(id, {
           title: fields.title,
           eventDate: fields.eventDate,
           caption: fields.caption,
@@ -982,10 +1017,10 @@ const server = createServer(async (req, res) => {
         if (principal.role !== 'digital') {
           return json(res, 403, { ok: false, error: 'hard delete только Digital' })
         }
-        const ok = deleteFlyer(id)
+        const ok = await deleteFlyer(id)
         return json(res, ok ? 200 : 404, { ok })
       }
-      const flyer = cancelFlyer(id)
+      const flyer = await cancelFlyer(id)
       if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
       return json(res, 200, { ok: true, flyer })
     }
@@ -997,7 +1032,7 @@ const server = createServer(async (req, res) => {
     if (!principal) return
     return json(res, 200, {
       ok: true,
-      threads: listSiteThreads({ orgId: principal.orgId, role: principal.role }),
+      threads: listSiteThreads(principal),
       me: publicPrincipal(principal)
     })
   }
@@ -1008,7 +1043,7 @@ const server = createServer(async (req, res) => {
     if (principal.role !== 'member') {
       return json(res, 403, { ok: false, error: 'чат создаёт только участник' })
     }
-    const thread = ensureThread({ orgId: principal.orgId, orgLabel: principal.label })
+    const thread = await ensureThread({ orgId: principal.orgId, orgLabel: principal.label })
     return json(res, 200, { ok: true, thread })
   }
 
@@ -1018,8 +1053,8 @@ const server = createServer(async (req, res) => {
     if (!principal) return
     try {
       const raw = await readBody(req)
-      const body = raw ? JSON.parse(raw) : {}
-      const message = setMessageDone(siteDoneMatch[1], {
+      const body = parseJsonBody(raw)
+      const message = await setMessageDone(siteDoneMatch[1], {
         done: body.done !== false,
         by: principal.label
       })
@@ -1041,8 +1076,8 @@ const server = createServer(async (req, res) => {
     if (!principal) return
     try {
       const raw = await readBody(req)
-      const body = raw ? JSON.parse(raw) : {}
-      const message = setMessageRejected(siteRejectMatch[1], {
+      const body = parseJsonBody(raw)
+      const message = await setMessageRejected(siteRejectMatch[1], {
         rejected: body.rejected !== false,
         note: body.note || '',
         by: principal.label
@@ -1059,6 +1094,23 @@ const server = createServer(async (req, res) => {
     }
   }
 
+  const siteDeleteMatch = url.pathname.match(/^\/api\/site-chats\/messages\/([^/]+)\/delete$/)
+  if (req.method === 'POST' && siteDeleteMatch) {
+    const principal = requireSiteChat(req, res)
+    if (!principal) return
+    try {
+      const raw = await readBody(req)
+      const body = parseJsonBody(raw)
+      const result = await deleteSiteMessage(siteDeleteMatch[1], principal, body?.scope)
+      return json(res, 200, { ok: true, ...result })
+    } catch (err) {
+      return json(res, err?.status || 400, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'delete error'
+      })
+    }
+  }
+
   const siteFileMatch = url.pathname.match(/^\/api\/site-chats\/([^/]+)\/files\/([^/]+)$/)
   if (req.method === 'GET' && siteFileMatch) {
     const principal = requireSiteChat(req, res)
@@ -1066,6 +1118,9 @@ const server = createServer(async (req, res) => {
     const thread = getThread(siteFileMatch[1])
     if (!thread || !canAccessThread(principal, thread)) {
       return json(res, 403, { ok: false, error: 'нет доступа' })
+    }
+    if (!canAccessChatFile(principal, siteFileMatch[1], siteFileMatch[2])) {
+      return json(res, 404, { ok: false, error: 'файл не найден' })
     }
     const path = resolveChatFilePath(siteFileMatch[1], siteFileMatch[2])
     if (!path) return json(res, 404, { ok: false, error: 'файл не найден' })
@@ -1081,7 +1136,7 @@ const server = createServer(async (req, res) => {
     res.writeHead(200, {
       'Content-Type': type,
       'Content-Length': buf.length,
-      'Cache-Control': 'private, max-age=3600'
+      'Cache-Control': 'private, no-store'
     })
     return res.end(buf)
   }
@@ -1099,7 +1154,7 @@ const server = createServer(async (req, res) => {
       return json(res, 200, {
         ok: true,
         thread,
-        messages: listSiteMessages(threadId)
+        messages: listSiteMessages(threadId, principal)
       })
     }
     if (req.method === 'POST') {
@@ -1124,7 +1179,7 @@ const server = createServer(async (req, res) => {
           files = parsed.files
         } else {
           const raw = await readBody(req)
-          const body = raw ? JSON.parse(raw) : {}
+          const body = parseJsonBody(raw)
           text = body.text || ''
         }
 
@@ -1132,7 +1187,7 @@ const server = createServer(async (req, res) => {
           ? 'member'
           : (principal.role === 'digital' ? 'digital' : 'site_admin')
 
-        const message = addSiteMessage({
+        const message = await addSiteMessage({
           threadId: thread.id,
           from,
           authorLabel: principal.label,
@@ -1157,18 +1212,27 @@ const server = createServer(async (req, res) => {
   }
 
   json(res, 404, { ok: false, error: 'not found' })
+  } catch (err) {
+    if (res.headersSent) return
+    const status = err?.status || 500
+    json(res, status, {
+      ok: false,
+      error: err instanceof Error ? err.message : 'server error'
+    })
+  }
 })
 
 server.listen(PORT, HOST, () => {
   console.log(`mailing52-api http://${HOST}:${PORT}`)
-  try {
-    const purge = purgeExpiredFlyerImages()
-    if (purge.purged || purge.orphans) {
-      console.log('[flyers] startup purge images', purge.purged, 'orphans=', purge.orphans)
-    }
-  } catch (err) {
-    console.warn('[flyers] startup purge failed', err instanceof Error ? err.message : err)
-  }
+  purgeExpiredFlyerImages()
+    .then((purge) => {
+      if (purge.purged || purge.orphans) {
+        console.log('[flyers] startup purge images', purge.purged, 'orphans=', purge.orphans)
+      }
+    })
+    .catch((err) => {
+      console.warn('[flyers] startup purge failed', err instanceof Error ? err.message : err)
+    })
   startScheduleCron(async (trigger) => {
     console.log(`[schedule] ${trigger} start`)
     const out = await sendMorningPack({
@@ -1189,7 +1253,7 @@ server.listen(PORT, HOST, () => {
       console.warn('[flyers] windows failed', err instanceof Error ? err.message : err)
     }
     try {
-      const purge = purgeExpiredFlyerImages()
+      const purge = await purgeExpiredFlyerImages()
       if (purge.purged || purge.orphans) {
         console.log(`[flyers] ${trigger} purge images`, purge.purged, 'orphans=', purge.orphans, 'today=', purge.today)
       }

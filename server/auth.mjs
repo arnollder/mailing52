@@ -143,11 +143,6 @@ export function extractBearer(req) {
   if (m) return m[1].trim()
   const x = req.headers?.['x-mailing-token']
   if (x) return String(x).trim()
-  try {
-    const u = new URL(req.url || '/', 'http://local')
-    const q = u.searchParams.get('token')
-    if (q) return q.trim()
-  } catch { /* ignore */ }
   return ''
 }
 

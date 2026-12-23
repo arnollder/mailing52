@@ -79,21 +79,27 @@ export function useAuth() {
       return null
     }
     token.value = t
-    const res = await fetch('/api/me', { headers: { Authorization: `Bearer ${t}` } })
-    const data = await res.json().catch(() => ({})) as { ok?: boolean, me?: AuthMe, error?: string }
-    if (!res.ok || !data.ok || !data.me) {
+    try {
+      const res = await fetch('/api/me', { headers: { Authorization: `Bearer ${t}` } })
+      const data = await res.json().catch(() => ({})) as { ok?: boolean, me?: AuthMe, error?: string }
+      if (!res.ok || !data.ok || !data.me) {
+        me.value = null
+        token.value = ''
+        writeStored('')
+        bootError.value = data.error || `HTTP ${res.status}`
+        return null
+      }
+      me.value = {
+        ...data.me,
+        role: normalizeRole(data.me.role)
+      }
+      bootError.value = ''
+      return me.value
+    } catch (err) {
       me.value = null
-      token.value = ''
-      writeStored('')
-      bootError.value = data.error || `HTTP ${res.status}`
+      bootError.value = err instanceof Error ? err.message : 'сеть / API'
       return null
     }
-    me.value = {
-      ...data.me,
-      role: normalizeRole(data.me.role)
-    }
-    bootError.value = ''
-    return me.value
   }
 
   async function login(raw: string) {
@@ -121,14 +127,6 @@ export function useAuth() {
     }
   }
 
-  function authedImageUrl(url: string | null | undefined) {
-    if (!url) return null
-    const t = getAuthToken()
-    if (!t) return url
-    const join = url.includes('?') ? '&' : '?'
-    return `${url}${join}token=${encodeURIComponent(t)}`
-  }
-
   return {
     token,
     me,
@@ -143,7 +141,6 @@ export function useAuth() {
     login,
     logout,
     refreshMe,
-    bootstrap,
-    authedImageUrl
+    bootstrap
   }
 }

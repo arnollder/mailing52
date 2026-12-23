@@ -3,11 +3,12 @@
  * Данные: na-russia.org (+ online-группы с аннн.рф).
  * Ссылки в посте: https://аннн.рф/groups/{slug}
  */
-import { mkdirSync, readFileSync, writeFileSync, existsSync, unlinkSync, readdirSync } from 'node:fs'
+import { mkdirSync, writeFileSync, existsSync, unlinkSync, readdirSync } from 'node:fs'
 import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildMeditation } from './meditation.mjs'
 import { renderScheduleTexts } from './render.mjs'
+import { readJsonFile, writeJsonFile } from './json-store.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -30,16 +31,15 @@ let lastStatus = loadJson(STATUS_JSON, null)
 
 function loadJson(path, fallback) {
   try {
-    if (!existsSync(path)) return fallback
-    return JSON.parse(readFileSync(path, 'utf8'))
-  } catch {
+    return readJsonFile(path, fallback)
+  } catch (err) {
+    console.warn('[schedule] json read', path, err instanceof Error ? err.message : err)
     return fallback
   }
 }
 
 function saveJson(path, data) {
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, JSON.stringify(data, null, 2), 'utf8')
+  writeJsonFile(path, data)
 }
 
 function localityId() {
@@ -288,7 +288,11 @@ async function enrichFromAnnn(slug) {
 /**
  * Собрать строки дайджеста на weekday (1=Пн…7=Вс).
  */
-export async function buildDigest({ weekday = moscowNow().weekday, useCacheOnFail = true } = {}) {
+export async function buildDigest({
+  weekday = moscowNow().weekday,
+  useCacheOnFail = true,
+  persistCache = weekday === moscowNow().weekday
+} = {}) {
   const locId = localityId()
   try {
     const [groups, catalog] = await Promise.all([
@@ -403,12 +407,17 @@ export async function buildDigest({ weekday = moscowNow().weekday, useCacheOnFai
       texts,
       rows: deduped
     }
-    saveJson(CACHE_JSON, payload)
+    if (persistCache) saveJson(CACHE_JSON, payload)
     return payload
   } catch (err) {
     if (useCacheOnFail) {
       const cached = loadJson(CACHE_JSON, null)
-      if (cached?.text || cached?.rows?.length) {
+      const today = moscowNow()
+      const cacheOk = cached
+        && (cached.text || cached?.rows?.length)
+        && Number(cached.weekday) === Number(weekday)
+        && String(cached.moscowYmd || '') === today.ymd
+      if (cacheOk) {
         const texts = cached.texts?.telegram
           ? cached.texts
           : renderScheduleTexts({ dayName: cached.dayName || '', rows: cached.rows || [] })
@@ -626,11 +635,14 @@ export function startScheduleCron(run) {
   }
   const hour = Number(process.env.SCHEDULE_CRON_HOUR || 6)
   const minute = Number(process.env.SCHEDULE_CRON_MINUTE || 0)
+  const catchUpMinutes = Number(process.env.SCHEDULE_CRON_CATCHUP_MINUTES || 120)
   let lastFiredYmd = ''
-  console.log(`[schedule] cron ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} Europe/Moscow`)
+  console.log(`[schedule] cron ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} Europe/Moscow, догон ${catchUpMinutes} мин`)
   setInterval(() => {
     const now = moscowNow()
-    if (now.hour !== hour || now.minute !== minute) return
+    const nowMin = now.hour * 60 + now.minute
+    const startMin = hour * 60 + minute
+    if (nowMin < startMin || nowMin >= startMin + catchUpMinutes) return
     if (lastFiredYmd === now.ymd) return
     if (!claimCronDay(now.ymd)) {
       lastFiredYmd = now.ymd

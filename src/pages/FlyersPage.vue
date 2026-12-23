@@ -4,6 +4,7 @@ import { ImagePlus, Pencil, Send, Trash2, Upload, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { useToast } from '@/composables/useToast'
 import { apiFetch, useAuth } from '@/composables/useAuth'
+import { useAuthedBlobUrl } from '@/composables/useAuthedBlob'
 import { moscowYmd } from '@/utils/moscow'
 import { channelMeta, type Channel } from '@/data/mock'
 
@@ -37,7 +38,7 @@ type FlyerApi = {
 }
 
 const toast = useToast()
-const { isOperator, isMember, me, authedImageUrl } = useAuth()
+const { isOperator, isMember, me } = useAuth()
 const createOpen = ref(false)
 const editingId = ref<string | null>(null)
 const editingHasImage = ref(false)
@@ -101,6 +102,15 @@ const channelShort: Record<Channel, string> = {
 const editingFlyer = computed(() =>
   editingId.value ? flyers.value.find(f => f.id === editingId.value) || null : null
 )
+const detailImagePath = computed(() => detail.value?.imageUrl || null)
+const detailImageSrc = useAuthedBlobUrl(detailImagePath)
+
+function canMutateFlyer(f: FlyerApi) {
+  if (isOperator.value) {
+    return f.status === 'scheduled' || f.status === 'pending' || f.status === 'rejected'
+  }
+  return f.status === 'pending' || f.status === 'rejected'
+}
 const formTitle = computed(() => {
   if (!editingId.value) return 'Новый флаер'
   return editingFlyer.value?.status === 'rejected' ? 'Исправить флаер' : 'Редактировать флаер'
@@ -115,11 +125,8 @@ const editingRejectNote = computed(() =>
 )
 
 const canSave = computed(() => {
-  const hasMedia = Boolean(files.value)
-    || form.caption.trim().length > 0
-    || (Boolean(editingId.value) && editingHasImage.value)
   const channelsOk = isMember.value || form.channels.length > 0
-  return Boolean(form.title.trim() && form.eventDate && channelsOk && hasMedia)
+  return Boolean(form.title.trim() && form.eventDate && channelsOk)
 })
 
 function pendingManualChannels(f: FlyerApi) {
@@ -320,7 +327,7 @@ async function loadFlyers() {
 
 async function publish() {
   if (!canSave.value) {
-    toast.add({ title: 'Нужны название, дата и флаер или текст', tone: 'warning' })
+    toast.add({ title: 'Нужны название и дата', tone: 'warning' })
     return
   }
   saving.value = true
@@ -609,8 +616,8 @@ onUnmounted(() => {
         <div class="flex-1 overflow-auto">
           <div class="flyer-preview relative h-[min(50vh,28rem)] w-full overflow-hidden bg-[var(--desk-elevated)]">
             <img
-              v-if="detail.imageUrl"
-              :src="authedImageUrl(detail.imageUrl) || detail.imageUrl"
+              v-if="detailImageSrc"
+              :src="detailImageSrc"
               :alt="detail.title"
               class="absolute top-1/2 left-1/2 max-h-full max-w-full -translate-x-1/2 -translate-y-1/2 object-contain object-center"
             >
@@ -711,7 +718,7 @@ onUnmounted(() => {
           class="flex flex-wrap justify-end gap-2 border-t border-[var(--desk-line)] p-4"
         >
           <button
-            v-if="detail.status === 'scheduled' || detail.status === 'pending' || detail.status === 'rejected'"
+            v-if="canMutateFlyer(detail)"
             type="button"
             class="btn btn-ghost btn-sm"
             @click="cancel(detail)"
@@ -720,7 +727,7 @@ onUnmounted(() => {
             Отменить
           </button>
           <button
-            v-if="detail.status === 'pending' || detail.status === 'scheduled' || detail.status === 'rejected'"
+            v-if="canMutateFlyer(detail)"
             type="button"
             class="btn btn-outline btn-sm"
             @click="openEdit(detail)"
@@ -793,7 +800,7 @@ onUnmounted(() => {
             </p>
           </div>
           <div class="field">
-            <span class="field-label">{{ editingId ? 'Новый файл (необязательно)' : 'Файл (если есть)' }}</span>
+            <span class="field-label">{{ editingId ? 'Новый файл (необязательно)' : 'Картинка (необязательно)' }}</span>
             <input
               ref="fileInput"
               type="file"

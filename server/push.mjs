@@ -1,10 +1,10 @@
 /**
  * Web Push (VAPID) — паттерн как litcom52, без FCM.
  */
-import { mkdirSync, readFileSync, writeFileSync, existsSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readJsonFile, writeJsonFile, withLock } from './json-store.mjs'
 
 const require = createRequire(import.meta.url)
 const webpush = require('web-push')
@@ -42,24 +42,29 @@ function ensureVapid() {
 }
 
 function loadSubs() {
-  try {
-    if (!existsSync(SUBS_JSON)) return []
-    const raw = JSON.parse(readFileSync(SUBS_JSON, 'utf8'))
-    return Array.isArray(raw) ? raw : []
-  } catch {
-    return []
+  const raw = readJsonFile(SUBS_JSON, [])
+  if (!Array.isArray(raw)) {
+    throw Object.assign(new Error('битый json push-subscriptions.json — запись остановлена'), { status: 500 })
   }
+  return raw
 }
 
 function saveSubs(list) {
-  mkdirSync(DATA, { recursive: true })
-  writeFileSync(SUBS_JSON, JSON.stringify(list, null, 2), 'utf8')
+  writeJsonFile(SUBS_JSON, list)
+}
+
+function withSubs(fn) {
+  return withLock(SUBS_JSON, fn)
 }
 
 /**
  * @param {{ endpoint: string, keys?: { p256dh?: string, auth?: string }, orgId: string, role: string, label?: string }} sub
  */
-export function upsertPushSubscription(sub) {
+export async function upsertPushSubscription(sub) {
+  return withSubs(() => upsertPushSubscriptionLocked(sub))
+}
+
+function upsertPushSubscriptionLocked(sub) {
   const endpoint = String(sub.endpoint || '').trim()
   if (!endpoint || !sub.keys?.p256dh || !sub.keys?.auth) {
     throw Object.assign(new Error('некорректная подписка'), { status: 400 })
@@ -80,11 +85,13 @@ export function upsertPushSubscription(sub) {
   return next
 }
 
-export function removePushSubscription(endpoint) {
-  const list = loadSubs()
-  const next = list.filter(r => r.endpoint !== endpoint)
-  saveSubs(next)
-  return list.length !== next.length
+export async function removePushSubscription(endpoint) {
+  return withSubs(() => {
+    const list = loadSubs()
+    const next = list.filter(r => r.endpoint !== endpoint)
+    saveSubs(next)
+    return list.length !== next.length
+  })
 }
 
 function listByRoles(roles) {
@@ -117,7 +124,7 @@ async function sendTo(subs, payload) {
       failed += 1
       const status = err?.statusCode || err?.status
       console.warn('[push] fail', row.endpoint?.slice(0, 40), status, err?.message || err)
-      if (status === 404 || status === 410) removePushSubscription(row.endpoint)
+      if (status === 404 || status === 410) await removePushSubscription(row.endpoint)
     }
   }
   return { sent, failed, skipped: false }

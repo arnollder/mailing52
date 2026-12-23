@@ -47,7 +47,14 @@ export function parseMultipartFiles(req, { maxFileBytes = 10 * 1024 * 1024, maxF
 
     const bb = Busboy({
       headers: req.headers,
-      limits: { files: maxFiles, fileSize: maxFileBytes }
+      limits: {
+        files: maxFiles,
+        fileSize: maxFileBytes,
+        filesize: maxFileBytes,
+        fields: 24,
+        fieldSize: 16_384,
+        parts: maxFiles + 24
+      }
     })
 
     bb.on('file', (_name, stream, info) => {

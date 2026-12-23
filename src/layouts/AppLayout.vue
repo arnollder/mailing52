@@ -15,6 +15,7 @@ import {
 } from 'lucide-vue-next'
 import { useAuth } from '@/composables/useAuth'
 import { useChannels } from '@/composables/useChannels'
+import { usePushNotifications } from '@/composables/usePushNotifications'
 
 const COLLAPSE_KEY = 'mailing52-sidebar-collapsed'
 
@@ -24,6 +25,7 @@ const open = ref(false)
 const collapsed = ref(false)
 const { isOperator, isSiteAdmin, me, logout } = useAuth()
 const { channels, onlineCount } = useChannels()
+const { disable: disablePush } = usePushNotifications()
 
 provide('openSidebar', () => {
   open.value = true
@@ -76,7 +78,8 @@ function toggleCollapsed() {
   collapsed.value = !collapsed.value
 }
 
-function onLogout() {
+async function onLogout() {
+  await disablePush().catch(() => {})
   logout()
   close()
   router.replace('/login')

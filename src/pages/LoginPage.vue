@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useAuth } from '@/composables/useAuth'
 
 const router = useRouter()
+const route = useRoute()
 const { login, homePathFor } = useAuth()
+
+function safeNext(raw: unknown) {
+  const next = typeof raw === 'string' ? raw : ''
+  if (!next.startsWith('/') || next.startsWith('//') || next.startsWith('/login')) return ''
+  return next
+}
 const tokenInput = ref('')
 const error = ref('')
 const busy = ref(false)
@@ -14,7 +21,7 @@ async function onSubmit() {
   busy.value = true
   try {
     const me = await login(tokenInput.value)
-    await router.replace(homePathFor(me))
+    await router.replace(safeNext(route.query.next) || homePathFor(me))
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'ошибка входа'
   } finally {

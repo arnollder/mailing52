@@ -1,13 +1,67 @@
 <script setup lang="ts">
-import { RefreshCw } from 'lucide-vue-next'
+import { nextTick, onUnmounted, ref } from 'vue'
+import { RefreshCw, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import {
   statusClass,
   statusLabel,
   useChannels
 } from '@/composables/useChannels'
+import { apiFetch } from '@/composables/useAuth'
+import { useToast } from '@/composables/useToast'
 
 const { channels, loading, error, onlineCount, refresh } = useChannels()
+const toast = useToast()
+const qrBusy = ref(false)
+const qrHtml = ref('')
+const qrDialog = ref<HTMLDialogElement | null>(null)
+let qrTimer: ReturnType<typeof setInterval> | null = null
+
+function stripRefresh(html: string) {
+  return html.replace(/<meta[^>]*http-equiv=["']refresh["'][^>]*>/ig, '')
+}
+
+async function loadWaQrHtml() {
+  const res = await apiFetch('/api/wa/qr')
+  const html = await res.text()
+  if (!res.ok) throw new Error(`HTTP ${res.status}`)
+  qrHtml.value = stripRefresh(html)
+}
+
+async function openWaQr() {
+  if (qrBusy.value) return
+  qrBusy.value = true
+  try {
+    await loadWaQrHtml()
+    await nextTick()
+    qrDialog.value?.showModal()
+    if (qrTimer) clearInterval(qrTimer)
+    qrTimer = setInterval(() => {
+      loadWaQrHtml().catch(() => {})
+    }, 5000)
+  } catch (err) {
+    toast.add({
+      title: 'QR WhatsApp',
+      description: err instanceof Error ? err.message : 'не открылось',
+      tone: 'error'
+    })
+  } finally {
+    qrBusy.value = false
+  }
+}
+
+function closeWaQr() {
+  if (qrTimer) {
+    clearInterval(qrTimer)
+    qrTimer = null
+  }
+  if (qrDialog.value?.open) qrDialog.value.close()
+  qrHtml.value = ''
+}
+
+onUnmounted(() => {
+  if (qrTimer) clearInterval(qrTimer)
+})
 </script>
 
 <template>
@@ -127,15 +181,15 @@ const { channels, loading, error, onlineCount, refresh } = useChannels()
             </div>
           </dl>
 
-          <a
+          <button
             v-if="ch.id === 'whatsapp' && ch.status !== 'connected'"
-            href="/api/wa/qr"
-            target="_blank"
-            rel="noopener noreferrer"
+            type="button"
             class="btn btn-primary btn-sm btn-block"
+            :disabled="qrBusy"
+            @click="openWaQr"
           >
-            Открыть QR WhatsApp
-          </a>
+            {{ qrBusy ? 'Открываю…' : 'Открыть QR WhatsApp' }}
+          </button>
         </article>
       </div>
 
@@ -146,5 +200,51 @@ const { channels, loading, error, onlineCount, refresh } = useChannels()
         Каналов пока нет в ответе API.
       </p>
     </div>
+
+    <dialog
+      ref="qrDialog"
+      class="site-chat-lightbox"
+      aria-labelledby="wa-qr-title"
+      @close="closeWaQr"
+    >
+      <div class="flex items-center justify-between gap-3 border-b border-[var(--desk-line)] px-4 py-3">
+        <h2
+          id="wa-qr-title"
+          class="font-display text-sm font-semibold"
+        >
+          QR WhatsApp
+        </h2>
+        <button
+          type="button"
+          class="btn btn-ghost btn-sm"
+          aria-label="Закрыть"
+          @click="closeWaQr"
+        >
+          <X class="size-4" />
+        </button>
+      </div>
+      <iframe
+        v-if="qrHtml"
+        class="h-[28rem] w-full bg-[#111]"
+        title="QR WhatsApp"
+        sandbox="allow-same-origin"
+        :srcdoc="qrHtml"
+      />
+    </dialog>
   </PageShell>
 </template>
+
+<style scoped>
+.site-chat-lightbox {
+  width: min(28rem, calc(100vw - 2rem));
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--desk-line);
+  border-radius: 1rem;
+  background: var(--desk-surface);
+  color: var(--desk-ink);
+}
+.site-chat-lightbox::backdrop {
+  background: rgb(0 0 0 / 0.55);
+}
+</style>

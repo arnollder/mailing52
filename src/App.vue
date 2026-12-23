@@ -11,7 +11,7 @@ const { bootstrap, bootstrapped, isAuthed } = useAuth()
 onMounted(async () => {
   await bootstrap()
   if (!isAuthed.value && router.currentRoute.value.name !== 'login') {
-    await router.replace('/login')
+    await router.replace({ path: '/login', query: { next: router.currentRoute.value.fullPath } })
   }
 })
 </script>

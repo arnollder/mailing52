@@ -3,10 +3,11 @@
  */
 import { randomUUID } from 'node:crypto'
 import {
-  mkdirSync, readFileSync, writeFileSync, existsSync
+  mkdirSync, writeFileSync, existsSync, unlinkSync
 } from 'node:fs'
 import { resolve, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { readJsonFile, writeJsonFile, withLock } from './json-store.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -17,21 +18,22 @@ const FILES_DIR = resolve(DATA, 'site-chat-files')
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 
 function loadStore() {
-  try {
-    if (!existsSync(JSON_PATH)) return { threads: [], messages: [] }
-    const raw = JSON.parse(readFileSync(JSON_PATH, 'utf8'))
-    return {
-      threads: Array.isArray(raw.threads) ? raw.threads : [],
-      messages: Array.isArray(raw.messages) ? raw.messages : []
-    }
-  } catch {
-    return { threads: [], messages: [] }
+  const raw = readJsonFile(JSON_PATH, { threads: [], messages: [] })
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw Object.assign(new Error('битый json site-chats.json — запись остановлена'), { status: 500 })
+  }
+  return {
+    threads: Array.isArray(raw.threads) ? raw.threads : [],
+    messages: Array.isArray(raw.messages) ? raw.messages : []
   }
 }
 
 function saveStore(store) {
-  mkdirSync(DATA, { recursive: true })
-  writeFileSync(JSON_PATH, JSON.stringify(store, null, 2), 'utf8')
+  writeJsonFile(JSON_PATH, store)
+}
+
+function withChats(fn) {
+  return withLock(JSON_PATH, fn)
 }
 
 function mimeExt(mime) {
@@ -41,14 +43,75 @@ function mimeExt(mime) {
   return '.jpg'
 }
 
+function principalKey(principal) {
+  if (!principal?.role || !principal?.orgId) return ''
+  return `${principal.role}:${principal.orgId}`
+}
+
+function isDeletedForAll(m) {
+  return Boolean(m?.deletedForAll)
+}
+
+function isHiddenFor(m, principal) {
+  if (!m || isDeletedForAll(m)) return true
+  const key = principalKey(principal)
+  return Boolean(key && Array.isArray(m.deletedFor) && m.deletedFor.includes(key))
+}
+
+function isOwnMessage(principal, message, thread) {
+  if (!principal || !message || !thread) return false
+  if (principal.role === 'member') {
+    return message.from === 'member' && thread.orgId === principal.orgId
+  }
+  if (principal.role === 'site_admin') return message.from === 'site_admin'
+  if (principal.role === 'digital') return message.from === 'digital'
+  return false
+}
+
 function publicMessage(m) {
   if (!m) return null
+  const {
+    imagePaths,
+    deletedFor,
+    deletedForAll,
+    deletedForAllAt,
+    ...rest
+  } = m
   return {
-    ...m,
-    images: (m.imagePaths || []).map((p) => {
+    ...rest,
+    images: (imagePaths || []).map((p) => {
       const name = String(p).split(/[/\\]/).pop()
       return `/api/site-chats/${m.threadId}/files/${name}`
     })
+  }
+}
+
+function visibleMessages(messages, threadId, principal) {
+  return messages
+    .filter(m => m.threadId === threadId && !isHiddenFor(m, principal))
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+}
+
+function refreshThreadActivity(store, threadId) {
+  const ti = store.threads.findIndex(t => t.id === threadId)
+  if (ti < 0) return
+  const live = store.messages
+    .filter(m => m.threadId === threadId && !isDeletedForAll(m))
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
+  const last = live.at(-1) || null
+  store.threads[ti] = {
+    ...store.threads[ti],
+    lastMessageAt: last?.createdAt || null,
+    updatedAt: last?.createdAt || store.threads[ti].updatedAt
+  }
+}
+
+function unlinkMessageFiles(message) {
+  for (const p of message?.imagePaths || []) {
+    const name = String(p).split(/[/\\]/).pop()
+    const path = resolveChatFilePath(message.threadId, name)
+    if (!path) continue
+    try { unlinkSync(path) } catch { /* already gone */ }
   }
 }
 
@@ -67,19 +130,24 @@ function validateFiles(files) {
   }
 }
 
-export function listThreads({ orgId, role } = {}) {
+export function listThreads(principal = {}) {
   const { threads, messages } = loadStore()
+  const { orgId, role } = principal
   let list = threads.slice()
   if (role === 'member' && orgId) list = list.filter(t => t.orgId === orgId)
-  // пустые треды (создали и не написали) в очередь не светим
-  list = list.filter(t => t.lastMessageAt)
-  list.sort((a, b) => String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')))
+  list = list.filter((t) => messages.some(m => m.threadId === t.id && !isDeletedForAll(m)))
   return list.map((t) => {
-    const msgs = messages.filter(m => m.threadId === t.id)
-    const last = msgs.slice().sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt))).at(-1)
-    const openCount = msgs.filter(m => m.from === 'member' && !m.done && !m.rejected).length
+    const visible = visibleMessages(messages, t.id, principal)
+    const last = visible.at(-1) || null
+    const openCount = visible.filter(m => m.from === 'member' && !m.done && !m.rejected).length
+    const lastLiveAt = messages
+      .filter(m => m.threadId === t.id && !isDeletedForAll(m))
+      .map(m => m.createdAt)
+      .sort()
+      .at(-1) || t.lastMessageAt
     return {
       ...t,
+      lastMessageAt: lastLiveAt,
       openCount,
       lastPreview: last
         ? {
@@ -90,37 +158,36 @@ export function listThreads({ orgId, role } = {}) {
           }
         : null
     }
-  })
+  }).sort((a, b) => String(b.lastMessageAt || '').localeCompare(String(a.lastMessageAt || '')))
 }
 
 export function getThread(id) {
   return loadStore().threads.find(t => t.id === id) || null
 }
 
-export function ensureThread({ orgId, orgLabel }) {
-  const store = loadStore()
-  let thread = store.threads.find(t => t.orgId === orgId)
-  if (thread) return thread
-  const now = new Date().toISOString()
-  thread = {
-    id: randomUUID().slice(0, 8),
-    orgId,
-    orgLabel: orgLabel || orgId,
-    createdAt: now,
-    updatedAt: now,
-    lastMessageAt: null
-  }
-  store.threads.unshift(thread)
-  saveStore(store)
-  return thread
+export async function ensureThread({ orgId, orgLabel }) {
+  return withChats(() => {
+    const store = loadStore()
+    let thread = store.threads.find(t => t.orgId === orgId)
+    if (thread) return thread
+    const now = new Date().toISOString()
+    thread = {
+      id: randomUUID().slice(0, 8),
+      orgId,
+      orgLabel: orgLabel || orgId,
+      createdAt: now,
+      updatedAt: now,
+      lastMessageAt: null
+    }
+    store.threads.unshift(thread)
+    saveStore(store)
+    return thread
+  })
 }
 
-export function listMessages(threadId) {
+export function listMessages(threadId, principal) {
   const { messages } = loadStore()
-  return messages
-    .filter(m => m.threadId === threadId)
-    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))
-    .map(publicMessage)
+  return visibleMessages(messages, threadId, principal).map(publicMessage)
 }
 
 /**
@@ -132,7 +199,11 @@ export function listMessages(threadId) {
  *   files?: Array<{ buffer: Buffer, filename: string, mime: string }>
  * }} input
  */
-export function addMessage(input) {
+export async function addMessage(input) {
+  return withChats(() => addMessageLocked(input))
+}
+
+function addMessageLocked(input) {
   const text = String(input.text || '').trim()
   const files = (input.files || []).filter(f => f?.buffer?.length)
   if (!text && !files.length) {
@@ -186,10 +257,14 @@ export function addMessage(input) {
   return publicMessage(message)
 }
 
-export function setMessageDone(messageId, { done, by }) {
+export async function setMessageDone(messageId, { done, by }) {
+  return withChats(() => setMessageDoneLocked(messageId, { done, by }))
+}
+
+function setMessageDoneLocked(messageId, { done, by }) {
   const store = loadStore()
   const i = store.messages.findIndex(m => m.id === messageId)
-  if (i < 0) return null
+  if (i < 0 || isDeletedForAll(store.messages[i])) return null
   // только запросы группы — ответы админа не закрываются «Выполнено»
   if (store.messages[i].from !== 'member') {
     throw Object.assign(new Error('выполнить можно только сообщение группы'), { status: 400 })
@@ -208,10 +283,14 @@ export function setMessageDone(messageId, { done, by }) {
   return publicMessage(store.messages[i])
 }
 
-export function setMessageRejected(messageId, { rejected, note, by }) {
+export async function setMessageRejected(messageId, { rejected, note, by }) {
+  return withChats(() => setMessageRejectedLocked(messageId, { rejected, note, by }))
+}
+
+function setMessageRejectedLocked(messageId, { rejected, note, by }) {
   const store = loadStore()
   const i = store.messages.findIndex(m => m.id === messageId)
-  if (i < 0) return null
+  if (i < 0 || isDeletedForAll(store.messages[i])) return null
   if (store.messages[i].from !== 'member') {
     throw Object.assign(new Error('отклонить можно только сообщение группы'), { status: 400 })
   }
@@ -233,6 +312,61 @@ export function setMessageRejected(messageId, { rejected, note, by }) {
   }
   saveStore(store)
   return publicMessage(store.messages[i])
+}
+
+export async function deleteMessage(messageId, principal, scope) {
+  return withChats(() => deleteMessageLocked(messageId, principal, scope))
+}
+
+function deleteMessageLocked(messageId, principal, scope) {
+  if (scope !== 'self' && scope !== 'all') {
+    throw Object.assign(new Error('нужен scope self или all'), { status: 400 })
+  }
+  const store = loadStore()
+  const i = store.messages.findIndex(m => m.id === messageId)
+  if (i < 0 || isDeletedForAll(store.messages[i])) {
+    throw Object.assign(new Error('сообщение не найдено'), { status: 404 })
+  }
+  const msg = store.messages[i]
+  const thread = store.threads.find(t => t.id === msg.threadId)
+  if (!thread || !canAccessThread(principal, thread)) {
+    throw Object.assign(new Error('нет доступа'), { status: 403 })
+  }
+  if (!isOwnMessage(principal, msg, thread)) {
+    throw Object.assign(new Error('можно удалить только своё сообщение'), { status: 403 })
+  }
+
+  if (scope === 'self') {
+    const key = principalKey(principal)
+    if (!key) throw Object.assign(new Error('нет доступа'), { status: 403 })
+    const deletedFor = Array.isArray(msg.deletedFor) ? msg.deletedFor.slice() : []
+    if (!deletedFor.includes(key)) deletedFor.push(key)
+    store.messages[i] = { ...msg, deletedFor }
+    saveStore(store)
+  } else {
+    store.messages[i] = {
+      ...msg,
+      deletedForAll: true,
+      deletedForAllAt: new Date().toISOString(),
+      imagePaths: [],
+      text: ''
+    }
+    refreshThreadActivity(store, msg.threadId)
+    saveStore(store)
+    unlinkMessageFiles(msg)
+  }
+
+  return { threadId: msg.threadId, scope }
+}
+
+export function canAccessChatFile(principal, threadId, name) {
+  const { messages } = loadStore()
+  const msg = messages.find((m) =>
+    m.threadId === threadId
+    && (m.imagePaths || []).some(p => String(p).split(/[/\\]/).pop() === name)
+  )
+  if (!msg || isHiddenFor(msg, principal)) return false
+  return true
 }
 
 export function resolveChatFilePath(threadId, name) {

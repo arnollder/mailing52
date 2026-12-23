@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, ChevronLeft, ImagePlus, Loader2, Send, X } from 'lucide-vue-next'
+import { Check, ChevronLeft, ChevronRight, ImagePlus, Loader2, Send, Trash2, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { apiFetch, useAuth } from '@/composables/useAuth'
+import { fetchAuthedBlobUrl } from '@/composables/useAuthedBlob'
 import { useToast } from '@/composables/useToast'
 
 type Thread = {
@@ -52,7 +53,8 @@ const OK_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const toast = useToast()
 const route = useRoute()
 const router = useRouter()
-const { canSiteAdmin, isMember, authedImageUrl } = useAuth()
+const { canSiteAdmin, isMember, me } = useAuth()
+const blobMap = ref<Record<string, string>>({})
 
 const threads = ref<Thread[]>([])
 const messages = ref<ChatMessage[]>([])
@@ -71,6 +73,13 @@ const mobileChatOpen = ref(false)
 const rejectMsgId = ref<string | null>(null)
 const rejectNote = ref('')
 const rejecting = ref(false)
+const lightboxDialog = ref<HTMLDialogElement | null>(null)
+const lightboxImages = ref<string[]>([])
+const lightboxIndex = ref(0)
+const deleteDialog = ref<HTMLDialogElement | null>(null)
+const deleteTarget = ref<ChatMessage | null>(null)
+const deleteForAll = ref(false)
+const deleting = ref(false)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let skipWatchLoad = false
 let desktopMq: MediaQueryList | null = null
@@ -101,6 +110,11 @@ const canSend = computed(() =>
   && !photosBusy.value
   && (Boolean(text.value.trim()) || readyPhotos.value.length > 0)
 )
+const lightboxSrc = computed(() => {
+  const img = lightboxImages.value[lightboxIndex.value]
+  return img ? imageSrc(img) : ''
+})
+const lightboxHasMany = computed(() => lightboxImages.value.length > 1)
 
 function fmtTime(iso?: string | null) {
   if (!iso) return ''
@@ -123,7 +137,24 @@ async function scrollBottom() {
 }
 
 function revokePreview(p: PendingPhoto) {
-  if (p.previewUrl.startsWith('blob:')) URL.revokeObjectURL(p.previewUrl)
+  if (!p.previewUrl.startsWith('blob:')) return
+  if (lightboxImages.value.includes(p.previewUrl)) return
+  URL.revokeObjectURL(p.previewUrl)
+}
+
+async function ensureBlob(url: string) {
+  if (!url || url.startsWith('blob:') || url.startsWith('data:')) return
+  if (blobMap.value[url]) return
+  const blob = await fetchAuthedBlobUrl(url)
+  if (blob) blobMap.value = { ...blobMap.value, [url]: blob }
+}
+
+function hydrateMessageBlobs(list: ChatMessage[]) {
+  for (const msg of list) {
+    for (const img of msg.images || []) {
+      ensureBlob(img).catch(() => {})
+    }
+  }
 }
 
 function loadImageElement(file: File): Promise<HTMLImageElement> {
@@ -206,6 +237,8 @@ async function loadThreads() {
       if (isAdminView.value && !isDesktop.value) mobileChatOpen.value = true
     } else if (activeId.value && threads.value.some(t => t.id === activeId.value)) {
       // keep
+    } else if (isMember.value && activeId.value) {
+      // keep: тред мог пропасть из списка, если все сообщения скрыты
     } else if (isMember.value && threads.value[0]) {
       activeId.value = threads.value[0].id
     } else if (isAdminView.value && isDesktop.value && threads.value[0]) {
@@ -247,10 +280,20 @@ async function loadMessages(silent = false) {
       return
     }
     messages.value = data.messages || []
+    hydrateMessageBlobs(messages.value)
     if (data.thread) {
       const i = threads.value.findIndex(t => t.id === data.thread!.id)
-      if (i >= 0) threads.value[i] = { ...threads.value[i], ...data.thread }
+      if (i >= 0) {
+        const prev = threads.value[i]
+        threads.value[i] = {
+          ...prev,
+          ...data.thread,
+          lastPreview: prev.lastPreview,
+          openCount: prev.openCount
+        }
+      }
     }
+    pruneOpenOverlays()
     if (!silent) await scrollBottom()
   } finally {
     if (!silent) loadingMessages.value = false
@@ -414,6 +457,8 @@ function selectThread(id: string) {
   mobileChatOpen.value = true
   rejectMsgId.value = null
   rejectNote.value = ''
+  closeLightbox()
+  closeDeleteDialog()
   if (route.query.thread !== id) {
     router.replace({ query: { ...route.query, thread: id } })
   }
@@ -424,6 +469,8 @@ function closeMobileChat() {
   mobileChatOpen.value = false
   rejectMsgId.value = null
   rejectNote.value = ''
+  closeLightbox()
+  closeDeleteDialog()
   if (route.query.thread) {
     const next = { ...route.query }
     delete next.thread
@@ -484,8 +531,154 @@ function syncDesktop() {
 }
 
 function isMine(msg: ChatMessage) {
-  if (isMember.value) return msg.from === 'member'
-  return msg.from === 'site_admin' || msg.from === 'digital'
+  return canDelete(msg)
+}
+
+function canDelete(msg: ChatMessage) {
+  const role = me.value?.role
+  if (role === 'member') return msg.from === 'member'
+  if (role === 'site_admin') return msg.from === 'site_admin'
+  if (role === 'digital') return msg.from === 'digital'
+  return false
+}
+
+function pruneOpenOverlays() {
+  if (deleteTarget.value && !deleting.value && !messages.value.some(m => m.id === deleteTarget.value!.id)) {
+    closeDeleteDialog()
+  }
+  if (!lightboxDialog.value?.open || !lightboxImages.value.length) return
+  const fromComposer = lightboxImages.value.every(img => img.startsWith('blob:') || img.startsWith('data:'))
+  if (fromComposer) return
+  const live = new Set(messages.value.flatMap(m => m.images || []))
+  if (lightboxImages.value.some(img => !live.has(img))) closeLightbox()
+}
+
+async function openDeleteDialog(msg: ChatMessage) {
+  if (!canDelete(msg) || deleting.value) return
+  deleteTarget.value = msg
+  deleteForAll.value = false
+  await nextTick()
+  deleteDialog.value?.showModal()
+}
+
+function closeDeleteDialog() {
+  if (deleting.value) return
+  deleteDialog.value?.close()
+}
+
+function onDeleteDialogClose() {
+  if (deleting.value) return
+  deleteTarget.value = null
+  deleteForAll.value = false
+}
+
+function onDeleteDialogClick(ev: MouseEvent) {
+  if (ev.target === deleteDialog.value) closeDeleteDialog()
+}
+
+async function confirmDelete() {
+  const msg = deleteTarget.value
+  if (!msg || deleting.value) return
+  deleting.value = true
+  try {
+    const res = await apiFetch(`/api/site-chats/messages/${msg.id}/delete`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope: deleteForAll.value ? 'all' : 'self' })
+    })
+    const data = await res.json().catch(() => ({})) as { ok?: boolean, error?: string }
+    if (!res.ok || !data.ok) {
+      toast.add({ title: 'Удаление', description: data.error || `HTTP ${res.status}`, tone: 'error' })
+      return
+    }
+    messages.value = messages.value.filter(m => m.id !== msg.id)
+    if (msg.images?.some(img => lightboxImages.value.includes(img))) closeLightbox()
+    deleting.value = false
+    closeDeleteDialog()
+    try {
+      await loadThreads()
+      await loadMessages(true)
+    } catch {
+      /* удаление уже прошло, лента догонит poll */
+    }
+  } catch (err) {
+    toast.add({
+      title: 'Сеть',
+      description: err instanceof Error ? err.message : 'ошибка',
+      tone: 'error'
+    })
+  } finally {
+    deleting.value = false
+  }
+}
+
+function imageSrc(img: string) {
+  if (img.startsWith('blob:') || img.startsWith('data:')) return img
+  return blobMap.value[img] || ''
+}
+
+async function openLightbox(images: string[], idx: number) {
+  lightboxImages.value = images
+  lightboxIndex.value = idx
+  await nextTick()
+  lightboxDialog.value?.showModal()
+}
+
+function closeLightbox() {
+  lightboxDialog.value?.close()
+}
+
+function onLightboxDialogClick(ev: MouseEvent) {
+  if (ev.target === lightboxDialog.value) closeLightbox()
+}
+
+function onLightboxClose() {
+  const keep = new Set(photos.value.map(p => p.previewUrl))
+  for (const img of lightboxImages.value) {
+    if (img.startsWith('blob:') && !keep.has(img)) URL.revokeObjectURL(img)
+  }
+  lightboxImages.value = []
+  lightboxIndex.value = 0
+}
+
+function lightboxPrev() {
+  const n = lightboxImages.value.length
+  if (n < 2) return
+  lightboxIndex.value = (lightboxIndex.value - 1 + n) % n
+}
+
+function lightboxNext() {
+  const n = lightboxImages.value.length
+  if (n < 2) return
+  lightboxIndex.value = (lightboxIndex.value + 1) % n
+}
+
+function onLightboxKey(ev: KeyboardEvent) {
+  if (!lightboxDialog.value?.open) return
+  if (ev.key === 'ArrowLeft') {
+    ev.preventDefault()
+    lightboxPrev()
+  } else if (ev.key === 'ArrowRight') {
+    ev.preventDefault()
+    lightboxNext()
+  }
+}
+
+function bindLightboxLightDismiss() {
+  const dialog = lightboxDialog.value
+  if (!dialog || 'closedBy' in HTMLDialogElement.prototype) return
+  dialog.addEventListener('click', (event) => {
+    if (event.target !== dialog) return
+    const rect = dialog.getBoundingClientRect()
+    const inside = (
+      rect.top <= event.clientY
+      && event.clientY <= rect.top + rect.height
+      && rect.left <= event.clientX
+      && event.clientX <= rect.left + rect.width
+    )
+    if (inside) return
+    dialog.close()
+  })
 }
 
 watch(activeId, async (id) => {
@@ -498,6 +691,8 @@ onMounted(async () => {
   desktopMq = window.matchMedia('(min-width: 1024px)')
   syncDesktop()
   desktopMq.addEventListener('change', syncDesktop)
+  bindLightboxLightDismiss()
+  window.addEventListener('keydown', onLightboxKey)
   await loadThreads()
   if (showConversation.value) await loadMessages()
   pollTimer = setInterval(async () => {
@@ -509,6 +704,9 @@ onMounted(async () => {
 onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
   desktopMq?.removeEventListener('change', syncDesktop)
+  window.removeEventListener('keydown', onLightboxKey)
+  closeLightbox()
+  deleteDialog.value?.close()
   clearPhotos()
 })
 </script>
@@ -611,6 +809,15 @@ onUnmounted(() => {
               <div class="mb-1 flex items-center gap-2 text-[11px] text-[var(--desk-muted)]">
                 <span class="font-medium text-[var(--desk-ink)]/80">{{ msg.authorLabel }}</span>
                 <span>{{ fmtTime(msg.createdAt) }}</span>
+                <button
+                  v-if="canDelete(msg)"
+                  type="button"
+                  class="ml-auto grid size-7 place-items-center rounded-lg text-[var(--desk-muted)] hover:bg-[var(--desk-hover)] hover:text-ember-500"
+                  aria-label="Удалить сообщение"
+                  @click="openDeleteDialog(msg)"
+                >
+                  <Trash2 class="size-3.5" />
+                </button>
               </div>
               <p
                 v-if="msg.text"
@@ -620,20 +827,20 @@ onUnmounted(() => {
                 v-if="msg.images?.length"
                 class="mt-2 flex flex-wrap gap-2"
               >
-                <a
+                <button
                   v-for="(img, idx) in msg.images"
                   :key="idx"
-                  :href="authedImageUrl(img) || img"
-                  target="_blank"
-                  rel="noopener"
+                  type="button"
                   class="block overflow-hidden rounded-xl ring-1 ring-[var(--desk-line)]"
+                  :aria-label="msg.images.length > 1 ? `Открыть фото ${idx + 1} из ${msg.images.length}` : 'Открыть фото'"
+                  @click="openLightbox(msg.images, idx)"
                 >
                   <img
-                    :src="authedImageUrl(img) || img"
+                    :src="imageSrc(img)"
                     alt=""
                     class="max-h-48 max-w-[12rem] object-cover"
                   >
-                </a>
+                </button>
               </div>
               <div
                 v-if="msg.from === 'member' && (msg.done || msg.rejected || canSiteAdmin)"
@@ -732,11 +939,18 @@ onUnmounted(() => {
               :key="p.id"
               class="relative h-20 w-20 shrink-0 overflow-hidden rounded-xl ring-1 ring-[var(--desk-line)]"
             >
-              <img
-                :src="p.previewUrl"
-                alt=""
-                class="h-full w-full object-cover"
+              <button
+                type="button"
+                class="block h-full w-full"
+                aria-label="Открыть фото"
+                @click="openLightbox(photos.map(x => x.previewUrl), photos.findIndex(x => x.id === p.id))"
               >
+                <img
+                  :src="p.previewUrl"
+                  alt=""
+                  class="h-full w-full object-cover"
+                >
+              </button>
               <span
                 class="absolute inset-x-0 bottom-0 px-1 py-0.5 text-center text-[10px] font-semibold"
                 :class="p.status === 'ready'
@@ -807,11 +1021,166 @@ onUnmounted(() => {
         </form>
       </section>
     </div>
+
+    <dialog
+      ref="lightboxDialog"
+      class="site-chat-lightbox"
+      closedby="any"
+      aria-label="Просмотр фото"
+      @click="onLightboxDialogClick"
+      @close="onLightboxClose"
+    >
+      <div class="relative">
+        <img
+          v-if="lightboxSrc"
+          :src="lightboxSrc"
+          alt="Фото из чата"
+          class="block max-h-[92dvh] max-w-[96vw] object-contain"
+        >
+        <button
+          type="button"
+          class="absolute right-2 top-2 grid size-10 place-items-center rounded-full bg-black/60 text-white"
+          aria-label="Закрыть"
+          autofocus
+          @click="closeLightbox"
+        >
+          <X class="size-5" />
+        </button>
+        <button
+          v-if="lightboxHasMany"
+          type="button"
+          class="absolute left-2 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-black/60 text-white"
+          aria-label="Предыдущее фото"
+          @click="lightboxPrev"
+        >
+          <ChevronLeft class="size-5" />
+        </button>
+        <button
+          v-if="lightboxHasMany"
+          type="button"
+          class="absolute right-2 top-1/2 grid size-10 -translate-y-1/2 place-items-center rounded-full bg-black/60 text-white"
+          aria-label="Следующее фото"
+          @click="lightboxNext"
+        >
+          <ChevronRight class="size-5" />
+        </button>
+        <p
+          v-if="lightboxHasMany"
+          class="absolute bottom-2 left-1/2 -translate-x-1/2 rounded-full bg-black/60 px-2 py-0.5 text-xs text-white"
+        >
+          {{ lightboxIndex + 1 }} / {{ lightboxImages.length }}
+        </p>
+      </div>
+    </dialog>
+
+    <dialog
+      ref="deleteDialog"
+      class="site-chat-delete"
+      closedby="any"
+      aria-labelledby="site-chat-delete-title"
+      @click="onDeleteDialogClick"
+      @close="onDeleteDialogClose"
+    >
+      <form
+        class="desk-surface w-[min(92vw,24rem)] p-5"
+        @submit.prevent="confirmDelete"
+      >
+        <h2
+          id="site-chat-delete-title"
+          class="font-display mb-3 text-lg font-semibold"
+        >
+          Удалить сообщение?
+        </h2>
+        <label class="mb-5 flex min-h-11 cursor-pointer items-center gap-3 text-sm">
+          <input
+            v-model="deleteForAll"
+            class="site-chat-delete-check"
+            type="checkbox"
+            :disabled="deleting"
+          >
+          <span>Удалить для всех участников чата</span>
+        </label>
+        <div class="flex justify-end gap-2">
+          <button
+            type="button"
+            class="btn btn-ghost"
+            :disabled="deleting"
+            autofocus
+            @click="closeDeleteDialog"
+          >
+            Назад
+          </button>
+          <button
+            type="submit"
+            class="btn btn-danger"
+            :disabled="deleting"
+          >
+            {{ deleting ? 'Удаляю…' : 'Удалить' }}
+          </button>
+        </div>
+      </form>
+    </dialog>
   </PageShell>
 </template>
 
 <style scoped>
 .site-chat-composer {
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom, 0px));
+}
+
+.site-chat-lightbox {
+  width: max-content;
+  max-width: 96vw;
+  max-height: 92dvh;
+  margin: auto;
+  border: 0;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  color: var(--desk-ink);
+}
+
+.site-chat-lightbox[open] {
+  display: grid;
+}
+
+.site-chat-lightbox::backdrop {
+  background: color-mix(in oklab, black 82%, transparent);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.site-chat-lightbox:modal {
+  overscroll-behavior: contain;
+}
+
+.site-chat-delete {
+  margin: auto;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--desk-ink);
+}
+
+.site-chat-delete[open] {
+  display: grid;
+}
+
+.site-chat-delete::backdrop {
+  background: var(--desk-overlay);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.site-chat-delete:modal {
+  overscroll-behavior: contain;
+}
+
+.site-chat-delete-check {
+  accent-color: var(--color-moss-500);
+  inline-size: 1.15em;
+  aspect-ratio: 1;
+  margin: 0;
+  cursor: pointer;
 }
 </style>
