@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { Check, ChevronLeft, ChevronRight, ImagePlus, Loader2, Send, Trash2, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { apiFetch, useAuth } from '@/composables/useAuth'
+import { publishSiteChatOpenCount } from '@/composables/useSiteChatOpenCount'
 import { fetchAuthedBlobUrl } from '@/composables/useAuthedBlob'
 import { useToast } from '@/composables/useToast'
 
@@ -229,6 +230,7 @@ async function loadThreads() {
       return
     }
     threads.value = data.threads || []
+    publishSiteChatOpenCount(threads.value)
 
     const q = typeof route.query.thread === 'string' ? route.query.thread : ''
     skipWatchLoad = true

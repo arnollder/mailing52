@@ -16,6 +16,7 @@ import {
 import { useAuth } from '@/composables/useAuth'
 import { useChannels } from '@/composables/useChannels'
 import { usePushNotifications } from '@/composables/usePushNotifications'
+import { useSiteChatOpenCount } from '@/composables/useSiteChatOpenCount'
 
 const COLLAPSE_KEY = 'mailing52-sidebar-collapsed'
 
@@ -26,6 +27,7 @@ const collapsed = ref(false)
 const { isOperator, isSiteAdmin, me, logout } = useAuth()
 const { channels, onlineCount } = useChannels()
 const { disable: disablePush } = usePushNotifications()
+const { openCount: siteOpenCount, openCountLabel: siteOpenCountLabel } = useSiteChatOpenCount()
 
 provide('openSidebar', () => {
   open.value = true
@@ -68,6 +70,20 @@ const footerHint = computed(() => {
 function isActive(path: string) {
   if (path === '/') return route.path === '/'
   return route.path.startsWith(path)
+}
+
+function navTitle(item: { label: string, to: string }) {
+  if (item.to === '/site' && siteOpenCount.value) {
+    return `${item.label} · ${siteOpenCountLabel.value}`
+  }
+  return item.label
+}
+
+function navAria(item: { label: string, to: string }) {
+  if (item.to === '/site' && siteOpenCount.value) {
+    return `${item.label}, невыполненных: ${siteOpenCount.value}`
+  }
+  return undefined
 }
 
 function close() {
@@ -160,14 +176,15 @@ async function onLogout() {
           v-for="item in items"
           :key="item.to"
           :to="item.to"
-          class="flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-colors"
+          class="relative flex items-center gap-2.5 rounded-xl px-3 py-2 text-sm transition-colors"
           :class="[
             isActive(item.to)
               ? 'nav-link-active'
               : 'nav-link-idle text-[var(--desk-muted)]',
             collapsed ? 'lg:justify-center lg:px-2' : ''
           ]"
-          :title="collapsed ? item.label : undefined"
+          :title="collapsed ? navTitle(item) : undefined"
+          :aria-label="navAria(item)"
           @click="close"
         >
           <component
@@ -175,6 +192,11 @@ async function onLogout() {
             class="size-4 shrink-0"
           />
           <span :class="collapsed ? 'lg:hidden' : ''">{{ item.label }}</span>
+          <span
+            v-if="item.to === '/site' && siteOpenCount"
+            class="rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300"
+            :class="collapsed ? 'ms-auto lg:absolute lg:end-1 lg:top-1 lg:ms-0' : 'ms-auto'"
+          >{{ siteOpenCountLabel }}</span>
         </RouterLink>
       </nav>
 
