@@ -78,7 +78,7 @@ const lightboxImages = ref<string[]>([])
 const lightboxIndex = ref(0)
 const deleteDialog = ref<HTMLDialogElement | null>(null)
 const deleteTarget = ref<ChatMessage | null>(null)
-const deleteForAll = ref(false)
+const deleteForAll = ref(true)
 const deleting = ref(false)
 let pollTimer: ReturnType<typeof setInterval> | null = null
 let skipWatchLoad = false
@@ -556,7 +556,7 @@ function pruneOpenOverlays() {
 async function openDeleteDialog(msg: ChatMessage) {
   if (!canDelete(msg) || deleting.value) return
   deleteTarget.value = msg
-  deleteForAll.value = false
+  deleteForAll.value = true
   await nextTick()
   deleteDialog.value?.showModal()
 }
@@ -569,7 +569,7 @@ function closeDeleteDialog() {
 function onDeleteDialogClose() {
   if (deleting.value) return
   deleteTarget.value = null
-  deleteForAll.value = false
+  deleteForAll.value = true
 }
 
 function onDeleteDialogClick(ev: MouseEvent) {
