@@ -1,0 +1,16 @@
+.git
+.gitignore
+node_modules
+dist
+data
+.env
+.env.*
+.wa-auth
+.wa-auth-local
+*.log
+.output
+.nuxt
+README.md
+src
+public
+index.html

@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Deploy mailing52 (Vue SPA + API) to arnolder.ru
+# Deploy mailing52 (Vue SPA + API) to mailing52.ru
 # Usage: bash deploy/deploy.sh
 set -euo pipefail
 
-HOST="${DEPLOY_HOST:-root@88.218.171.254}"
+HOST="${DEPLOY_HOST:-root@109.172.38.194}"
 REMOTE_APP="/opt/mailing52"
-APP_URL="${APP_URL:-https://arnolder.ru}"
+APP_URL="${APP_URL:-https://mailing52.ru}"
 SSH_OPTS=(-o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=accept-new -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
 # Опционально: mux (scripts/run-deploy.mjs) — против отвалов :22 mid-rsync
 if [[ -n "${M52_SSH_CONTROL:-}" ]]; then
@@ -31,18 +31,20 @@ rsync -az --delete \
   -e "ssh ${SSH_OPTS[*]}" \
   ./server/ "$HOST:$REMOTE_APP/server/"
 
-echo "==> Sync package manifests (API deps: Baileys)"
+echo "==> Sync package manifests and Docker files"
 rsync -az -e "ssh ${SSH_OPTS[*]}" \
   ./package.json ./pnpm-lock.yaml ./pnpm-workspace.yaml \
+  ./Dockerfile ./docker-compose.yml ./.dockerignore \
   "$HOST:$REMOTE_APP/"
 
 echo "==> Sync deploy scripts → $HOST:$REMOTE_APP/deploy"
 rsync -az --delete \
+  --exclude nginx-docker-active.conf \
   -e "ssh ${SSH_OPTS[*]}" \
   ./deploy/ "$HOST:$REMOTE_APP/deploy/"
 
 if [[ -f .env ]]; then
-  echo "==> Merge .env → прод (remote keys не затираем пустым локалом)"
+  echo "==> Merge .env → прод (существующие remote keys не перетираем)"
   # Локальные флаги/пути не тащим на прод — иначе Baileys не поднимется или возьмёт не тот auth
   tmp_env="$(mktemp)"
   grep -vE '^(WA_SKIP_CONNECT|WA_ALLOW_CONNECT|WA_PROFILE|WA_AUTH_DIR|WA_AUTH_DIR_LOCAL|WA_DEVICE_NAME|SCHEDULE_CRON_DISABLE|SCHEDULE_CRON_ALLOW)=' ./.env > "$tmp_env" || true
@@ -74,7 +76,7 @@ else
 fi
 
 echo "==> Remote activate"
-ssh "${SSH_OPTS[@]}" "$HOST" "bash $REMOTE_APP/deploy/remote-activate.sh"
+ssh "${SSH_OPTS[@]}" "$HOST" "bash $REMOTE_APP/deploy/remote-activate-docker.sh"
 
 echo "==> Public check"
 curl -sS -o /dev/null -w "https:%{http_code}\n" --connect-timeout 20 "$APP_URL/"

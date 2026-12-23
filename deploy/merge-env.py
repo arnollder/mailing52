@@ -32,8 +32,11 @@ def main() -> int:
     remote_path, incoming_path = sys.argv[1], sys.argv[2]
     remote = parse(remote_path)
     local = parse(incoming_path)
+    # Прод-секреты не перетираем локальным .env. Локал только дописывает отсутствующие ключи.
     for k, v in local.items():
-        if v == "" and k in remote and remote[k] != "":
+        if k in remote and remote[k] != "":
+            continue
+        if v == "":
             continue
         remote[k] = v
     remote["WA_PROFILE"] = "prod"

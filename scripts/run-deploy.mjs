@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-const HOST = process.env.DEPLOY_HOST || 'root@88.218.171.254'
+const HOST = process.env.DEPLOY_HOST || 'root@109.172.38.194'
 const ctrlDir = mkdtempSync(join(tmpdir(), 'm52-ssh-'))
 const ctrlPath = join(ctrlDir, 'mux.sock')
 
