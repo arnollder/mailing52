@@ -74,16 +74,6 @@ function readMap(message) {
     : {}
 }
 
-function hasReceipts(message) {
-  return Boolean(
-    message
-    && Object.prototype.hasOwnProperty.call(message, 'readBy')
-    && message.readBy
-    && typeof message.readBy === 'object'
-    && !Array.isArray(message.readBy)
-  )
-}
-
 function isCounterpartMessage(message, principal) {
   if (!message || !principal) return false
   if (principal.role === 'member') return message.from !== 'member'
@@ -92,7 +82,6 @@ function isCounterpartMessage(message, principal) {
 }
 
 function counterpartReadAt(message, thread) {
-  if (!hasReceipts(message)) return message?.createdAt || 'legacy'
   const readBy = readMap(message)
   if (message?.from === 'member') {
     const stamps = Object.entries(readBy)
@@ -108,7 +97,6 @@ function counterpartReadAt(message, thread) {
 
 function isUnreadFor(message, thread, principal) {
   if (!message || !thread || !principal) return false
-  if (!hasReceipts(message)) return false
   if (!isCounterpartMessage(message, principal)) return false
   const key = principalKey(principal)
   return Boolean(key && !readMap(message)[key])
