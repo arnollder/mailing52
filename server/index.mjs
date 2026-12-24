@@ -68,6 +68,7 @@ import {
   getThread,
   listMessages as listSiteMessages,
   listThreads as listSiteThreads,
+  markThreadRead as markSiteThreadRead,
   resolveChatFilePath,
   setMessageDone,
   setMessageRejected
@@ -1151,6 +1152,7 @@ const server = createServer(async (req, res) => {
       if (!thread || !canAccessThread(principal, thread)) {
         return json(res, 403, { ok: false, error: 'нет доступа' })
       }
+      await markSiteThreadRead(threadId, principal)
       return json(res, 200, {
         ok: true,
         thread,

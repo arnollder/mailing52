@@ -3,7 +3,13 @@ import { onMounted } from 'vue'
 import { Bell, BellOff } from 'lucide-vue-next'
 import { usePushNotifications } from '@/composables/usePushNotifications'
 
-const { visible, enabled, busy, error, init, toggle } = usePushNotifications()
+withDefaults(defineProps<{
+  prominent?: boolean
+}>(), {
+  prominent: false
+})
+
+const { visible, enabled, busy, error, iosNeedsHomeScreen, init, toggle } = usePushNotifications()
 
 onMounted(() => {
   init()
@@ -17,10 +23,13 @@ onMounted(() => {
   >
     <button
       type="button"
-      class="btn btn-ghost btn-sm"
+      class="btn btn-sm"
+      :class="prominent ? 'btn-outline' : 'btn-ghost'"
       :disabled="busy"
       :aria-pressed="enabled"
-      :aria-label="enabled ? 'Выключить уведомления' : 'Включить уведомления'"
+      :aria-label="iosNeedsHomeScreen && !enabled
+        ? 'Пуш на iPhone после установки на экран Домой'
+        : (enabled ? 'Выключить уведомления' : 'Включить уведомления')"
       @click="toggle"
     >
       <Bell
@@ -31,11 +40,11 @@ onMounted(() => {
         v-else
         class="size-3.5"
       />
-      <span class="hidden sm:inline">{{ enabled ? 'Пуш вкл.' : 'Пуш' }}</span>
+      <span>{{ enabled ? 'Пуш вкл.' : 'Пуш' }}</span>
     </button>
     <p
       v-if="error"
-      class="absolute top-full right-0 z-20 mt-1 w-48 text-[11px] text-red-400"
+      class="mt-1 w-full text-[11px] leading-snug text-red-400 sm:absolute sm:top-full sm:right-0 sm:mt-1 sm:w-56"
     >
       {{ error }}
     </p>

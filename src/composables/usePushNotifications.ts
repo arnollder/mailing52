@@ -1,5 +1,6 @@
 import { computed, ref } from 'vue'
 import { apiFetch, getAuthToken } from '@/composables/useAuth'
+import { isIosDevice, isStandaloneDisplay } from '@/composables/usePwaInstall'
 
 const ENABLED_KEY = 'mailing52-push-enabled'
 const supported = ref(false)
@@ -22,7 +23,12 @@ async function getRegistration() {
 }
 
 export function usePushNotifications() {
-  const visible = computed(() => supported.value && Boolean(getAuthToken()))
+  const iosNeedsHomeScreen = computed(() =>
+    Boolean(getAuthToken()) && isIosDevice() && !isStandaloneDisplay()
+  )
+  const visible = computed(() =>
+    Boolean(getAuthToken()) && (supported.value || iosNeedsHomeScreen.value)
+  )
 
   async function init() {
     error.value = ''
@@ -46,6 +52,9 @@ export function usePushNotifications() {
     busy.value = true
     error.value = ''
     try {
+      if (iosNeedsHomeScreen.value) {
+        throw new Error('на iPhone сначала поставь приложение на экран «Домой», открой с иконки и включи пуш')
+      }
       if (Notification.permission === 'denied') {
         throw new Error('уведомления запрещены в браузере')
       }
@@ -110,5 +119,5 @@ export function usePushNotifications() {
     else await enable()
   }
 
-  return { visible, supported, enabled, busy, error, init, enable, disable, toggle }
+  return { visible, supported, enabled, busy, error, iosNeedsHomeScreen, init, enable, disable, toggle }
 }

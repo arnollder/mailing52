@@ -9,7 +9,7 @@ const deferredPrompt: Ref<BeforeInstallPromptEvent | null> = ref(null)
 const installed = ref(false)
 let listenersAttached = false
 
-function isStandaloneDisplay() {
+export function isStandaloneDisplay() {
   if (typeof window === 'undefined') return false
   return (
     window.matchMedia('(display-mode: standalone)').matches
@@ -18,7 +18,7 @@ function isStandaloneDisplay() {
   )
 }
 
-function isIosDevice() {
+export function isIosDevice() {
   if (typeof window === 'undefined') return false
   return /iphone|ipad|ipod/i.test(window.navigator.userAgent)
 }

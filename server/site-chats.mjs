@@ -68,17 +68,67 @@ function isOwnMessage(principal, message, thread) {
   return false
 }
 
-function publicMessage(m) {
+function readMap(message) {
+  return message?.readBy && typeof message.readBy === 'object' && !Array.isArray(message.readBy)
+    ? message.readBy
+    : {}
+}
+
+function hasReceipts(message) {
+  return Boolean(
+    message
+    && Object.prototype.hasOwnProperty.call(message, 'readBy')
+    && message.readBy
+    && typeof message.readBy === 'object'
+    && !Array.isArray(message.readBy)
+  )
+}
+
+function isCounterpartMessage(message, principal) {
+  if (!message || !principal) return false
+  if (principal.role === 'member') return message.from !== 'member'
+  if (principal.role === 'digital' || principal.role === 'site_admin') return message.from === 'member'
+  return false
+}
+
+function counterpartReadAt(message, thread) {
+  if (!hasReceipts(message)) return message?.createdAt || 'legacy'
+  const readBy = readMap(message)
+  if (message?.from === 'member') {
+    const stamps = Object.entries(readBy)
+      .filter(([key]) => key.startsWith('digital:') || key.startsWith('site_admin:'))
+      .map(([, at]) => String(at || ''))
+      .filter(Boolean)
+      .sort()
+    return stamps[0] || null
+  }
+  const memberKey = thread?.orgId ? `member:${thread.orgId}` : ''
+  return memberKey && readBy[memberKey] ? String(readBy[memberKey]) : null
+}
+
+function isUnreadFor(message, thread, principal) {
+  if (!message || !thread || !principal) return false
+  if (!hasReceipts(message)) return false
+  if (!isCounterpartMessage(message, principal)) return false
+  const key = principalKey(principal)
+  return Boolean(key && !readMap(message)[key])
+}
+
+function publicMessage(m, thread) {
   if (!m) return null
   const {
     imagePaths,
     deletedFor,
     deletedForAll,
     deletedForAllAt,
+    readBy: _readBy,
     ...rest
   } = m
+  const readAt = counterpartReadAt(m, thread)
   return {
     ...rest,
+    read: Boolean(readAt),
+    readAt,
     images: (imagePaths || []).map((p) => {
       const name = String(p).split(/[/\\]/).pop()
       return `/api/site-chats/${m.threadId}/files/${name}`
@@ -140,6 +190,7 @@ export function listThreads(principal = {}) {
     const visible = visibleMessages(messages, t.id, principal)
     const last = visible.at(-1) || null
     const openCount = visible.filter(m => m.from === 'member' && !m.done && !m.rejected).length
+    const unreadCount = visible.filter(m => isUnreadFor(m, t, principal)).length
     const lastLiveAt = messages
       .filter(m => m.threadId === t.id && !isDeletedForAll(m))
       .map(m => m.createdAt)
@@ -149,6 +200,7 @@ export function listThreads(principal = {}) {
       ...t,
       lastMessageAt: lastLiveAt,
       openCount,
+      unreadCount,
       lastPreview: last
         ? {
             text: String(last.text || '').slice(0, 120),
@@ -186,8 +238,35 @@ export async function ensureThread({ orgId, orgLabel }) {
 }
 
 export function listMessages(threadId, principal) {
-  const { messages } = loadStore()
-  return visibleMessages(messages, threadId, principal).map(publicMessage)
+  const { threads, messages } = loadStore()
+  const thread = threads.find(t => t.id === threadId) || null
+  return visibleMessages(messages, threadId, principal).map(m => publicMessage(m, thread))
+}
+
+export async function markThreadRead(threadId, principal) {
+  return withChats(() => markThreadReadLocked(threadId, principal))
+}
+
+function markThreadReadLocked(threadId, principal) {
+  const store = loadStore()
+  const thread = store.threads.find(t => t.id === threadId)
+  if (!thread || !canAccessThread(principal, thread)) return 0
+  const key = principalKey(principal)
+  if (!key) return 0
+  const now = new Date().toISOString()
+  let changed = 0
+  for (let i = 0; i < store.messages.length; i += 1) {
+    const message = store.messages[i]
+    if (message.threadId !== threadId || isHiddenFor(message, principal)) continue
+    if (!isUnreadFor(message, thread, principal)) continue
+    store.messages[i] = {
+      ...message,
+      readBy: { ...readMap(message), [key]: now }
+    }
+    changed += 1
+  }
+  if (changed) saveStore(store)
+  return changed
 }
 
 /**
@@ -245,7 +324,8 @@ function addMessageLocked(input) {
     rejected: false,
     rejectedAt: null,
     rejectedBy: null,
-    rejectNote: ''
+    rejectNote: '',
+    readBy: {}
   }
   store.messages.push(message)
   store.threads[ti] = {
@@ -254,7 +334,7 @@ function addMessageLocked(input) {
     lastMessageAt: now
   }
   saveStore(store)
-  return publicMessage(message)
+  return publicMessage(message, store.threads[ti])
 }
 
 export async function setMessageDone(messageId, { done, by }) {
@@ -280,7 +360,8 @@ function setMessageDoneLocked(messageId, { done, by }) {
     doneBy: done ? by : null
   }
   saveStore(store)
-  return publicMessage(store.messages[i])
+  const thread = store.threads.find(t => t.id === store.messages[i].threadId) || null
+  return publicMessage(store.messages[i], thread)
 }
 
 export async function setMessageRejected(messageId, { rejected, note, by }) {
@@ -311,7 +392,8 @@ function setMessageRejectedLocked(messageId, { rejected, note, by }) {
     doneBy: on ? null : store.messages[i].doneBy
   }
   saveStore(store)
-  return publicMessage(store.messages[i])
+  const thread = store.threads.find(t => t.id === store.messages[i].threadId) || null
+  return publicMessage(store.messages[i], thread)
 }
 
 export async function deleteMessage(messageId, principal, scope) {

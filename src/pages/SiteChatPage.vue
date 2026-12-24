@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Check, ChevronLeft, ChevronRight, ImagePlus, Loader2, Send, Trash2, X } from 'lucide-vue-next'
+import { Check, CheckCheck, ChevronLeft, ChevronRight, ImagePlus, Loader2, Send, Trash2, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { apiFetch, useAuth } from '@/composables/useAuth'
 import { publishSiteChatOpenCount } from '@/composables/useSiteChatOpenCount'
@@ -14,6 +14,7 @@ type Thread = {
   orgLabel: string
   lastMessageAt?: string | null
   openCount?: number
+  unreadCount?: number
   lastPreview?: {
     text?: string
     from?: string
@@ -35,6 +36,8 @@ type ChatMessage = {
   rejected?: boolean
   rejectedBy?: string | null
   rejectNote?: string
+  read?: boolean
+  readAt?: string | null
 }
 
 type PendingPhoto = {
@@ -220,13 +223,13 @@ async function preparePhoto(file: File): Promise<File> {
   return fileToJpeg(file)
 }
 
-async function loadThreads() {
-  loadingThreads.value = true
+async function loadThreads(silent = false) {
+  if (!silent) loadingThreads.value = true
   try {
     const res = await apiFetch('/api/site-chats')
     const data = await res.json().catch(() => ({})) as { ok?: boolean, threads?: Thread[], error?: string }
     if (!res.ok || !data.ok) {
-      toast.add({ title: 'Чаты', description: data.error || `HTTP ${res.status}`, tone: 'error' })
+      if (!silent) toast.add({ title: 'Чаты', description: data.error || `HTTP ${res.status}`, tone: 'error' })
       return
     }
     threads.value = data.threads || []
@@ -251,13 +254,15 @@ async function loadThreads() {
     await nextTick()
     skipWatchLoad = false
   } catch (err) {
-    toast.add({
-      title: 'Сеть',
-      description: err instanceof Error ? err.message : 'ошибка',
-      tone: 'error'
-    })
+    if (!silent) {
+      toast.add({
+        title: 'Сеть',
+        description: err instanceof Error ? err.message : 'ошибка',
+        tone: 'error'
+      })
+    }
   } finally {
-    loadingThreads.value = false
+    if (!silent) loadingThreads.value = false
   }
 }
 
@@ -414,8 +419,8 @@ async function send() {
     }
     text.value = ''
     clearPhotos()
-    await loadThreads()
     await loadMessages(true)
+    await loadThreads(true)
     await scrollBottom()
   } catch (err) {
     toast.add({
@@ -683,9 +688,24 @@ function bindLightboxLightDismiss() {
   })
 }
 
+function chatVisible() {
+  return typeof document === 'undefined' || document.visibilityState === 'visible'
+}
+
+async function syncChat(silent = false) {
+  if (!chatVisible()) return
+  if (showConversation.value) await loadMessages(silent)
+  await loadThreads(true)
+}
+
+function onChatVisible() {
+  if (!chatVisible()) return
+  syncChat(true).catch(() => {})
+}
+
 watch(activeId, async (id) => {
   if (skipWatchLoad) return
-  if (id) await loadMessages()
+  if (id) await syncChat()
   else messages.value = []
 })
 
@@ -695,11 +715,11 @@ onMounted(async () => {
   desktopMq.addEventListener('change', syncDesktop)
   bindLightboxLightDismiss()
   window.addEventListener('keydown', onLightboxKey)
+  document.addEventListener('visibilitychange', onChatVisible)
   await loadThreads()
-  if (showConversation.value) await loadMessages()
-  pollTimer = setInterval(async () => {
-    await loadThreads()
-    if (showConversation.value) await loadMessages(true)
+  await syncChat()
+  pollTimer = setInterval(() => {
+    syncChat(true).catch(() => {})
   }, 12_000)
 })
 
@@ -707,6 +727,7 @@ onUnmounted(() => {
   if (pollTimer) clearInterval(pollTimer)
   desktopMq?.removeEventListener('change', syncDesktop)
   window.removeEventListener('keydown', onLightboxKey)
+  document.removeEventListener('visibilitychange', onChatVisible)
   closeLightbox()
   deleteDialog.value?.close()
   clearPhotos()
@@ -746,17 +767,27 @@ onUnmounted(() => {
             :key="t.id"
             type="button"
             class="flex w-full flex-col gap-0.5 border-b border-[var(--desk-line)]/60 px-3 py-2.5 text-left transition-colors"
-            :class="activeId === t.id ? 'bg-moss-500/10' : 'hover:bg-[var(--desk-elevated)]'"
+            :class="t.unreadCount
+              ? 'bg-moss-500/20 ring-1 ring-inset ring-moss-500/35'
+              : (activeId === t.id ? 'bg-moss-500/10' : 'hover:bg-[var(--desk-elevated)]')"
+            :aria-label="t.unreadCount ? `${t.orgLabel}, есть непрочитанные` : t.orgLabel"
             @click="selectThread(t.id)"
           >
             <span class="flex items-center gap-2">
-              <span class="min-w-0 flex-1 truncate text-sm font-medium">{{ t.orgLabel }}</span>
+              <span
+                class="min-w-0 flex-1 truncate text-sm"
+                :class="t.unreadCount ? 'font-semibold text-[var(--desk-ink)]' : 'font-medium'"
+              >{{ t.orgLabel }}</span>
               <span
                 v-if="t.openCount"
                 class="rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300"
+                :aria-label="`Невыполненных: ${t.openCount}`"
               >{{ t.openCount }}</span>
             </span>
-            <span class="truncate text-[11px] text-[var(--desk-muted)]">
+            <span
+              class="truncate text-[11px]"
+              :class="t.unreadCount ? 'font-medium text-[var(--desk-ink)]' : 'text-[var(--desk-muted)]'"
+            >
               {{ t.lastPreview?.hasImages && !t.lastPreview?.text ? 'фото' : (t.lastPreview?.text || 'нет сообщений') }}
             </span>
           </button>
@@ -811,6 +842,22 @@ onUnmounted(() => {
               <div class="mb-1 flex items-center gap-2 text-[11px] text-[var(--desk-muted)]">
                 <span class="font-medium text-[var(--desk-ink)]/80">{{ msg.authorLabel }}</span>
                 <span>{{ fmtTime(msg.createdAt) }}</span>
+                <span
+                  v-if="isMine(msg)"
+                  class="inline-flex items-center"
+                  :class="msg.read ? 'text-moss-500' : 'text-[var(--desk-muted)]'"
+                  :title="msg.read ? 'Прочитано' : 'Отправлено'"
+                  :aria-label="msg.read ? 'Прочитано' : 'Отправлено'"
+                >
+                  <CheckCheck
+                    v-if="msg.read"
+                    class="size-3.5"
+                  />
+                  <Check
+                    v-else
+                    class="size-3.5"
+                  />
+                </span>
                 <button
                   v-if="canDelete(msg)"
                   type="button"

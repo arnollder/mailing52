@@ -1,11 +1,13 @@
 <script setup lang="ts">
-import { inject } from 'vue'
+import { inject, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ChevronRight, LogOut } from 'lucide-vue-next'
 import InstallAppButton from '@/components/InstallAppButton.vue'
 import PushToggle from '@/components/PushToggle.vue'
 import ThemeToggle from '@/components/ThemeToggle.vue'
 import { useAuth } from '@/composables/useAuth'
+import { usePwaInstall } from '@/composables/usePwaInstall'
+import { usePushNotifications } from '@/composables/usePushNotifications'
 
 withDefaults(defineProps<{
   title: string
@@ -18,6 +20,27 @@ withDefaults(defineProps<{
 const openSidebar = inject<() => void>('openSidebar', () => {})
 const router = useRouter()
 const { me, logout } = useAuth()
+const { visible: installVisible } = usePwaInstall()
+const { visible: pushVisible, init: initPush } = usePushNotifications()
+const isMobileBar = ref(
+  typeof window !== 'undefined' && window.matchMedia('(max-width: 639px)').matches
+)
+let mobileMq: MediaQueryList | null = null
+
+function syncMobileBar() {
+  isMobileBar.value = Boolean(mobileMq && !mobileMq.matches)
+}
+
+onMounted(() => {
+  mobileMq = window.matchMedia('(min-width: 640px)')
+  syncMobileBar()
+  mobileMq.addEventListener('change', syncMobileBar)
+  initPush()
+})
+
+onUnmounted(() => {
+  mobileMq?.removeEventListener('change', syncMobileBar)
+})
 
 function onLogout() {
   logout()
@@ -49,10 +72,13 @@ function onLogout() {
           class="hidden max-w-[8rem] truncate text-xs text-[var(--desk-muted)] md:inline"
           :title="me.label"
         >{{ me.label }}</span>
-        <div class="hidden sm:contents">
+        <div
+          v-if="!isMobileBar"
+          class="contents"
+        >
           <InstallAppButton />
+          <PushToggle />
         </div>
-        <PushToggle />
         <ThemeToggle />
         <button
           type="button"
@@ -67,6 +93,13 @@ function onLogout() {
         <slot name="actions" />
       </div>
     </header>
+    <div
+      v-if="isMobileBar && (installVisible || pushVisible)"
+      class="flex flex-wrap items-center gap-2 border-b border-[var(--desk-line)] px-3 py-2"
+    >
+      <InstallAppButton />
+      <PushToggle prominent />
+    </div>
     <div
       v-if="$slots.toolbar"
       class="flex min-w-0 flex-wrap items-center gap-3 border-b border-[var(--desk-line)] px-4 py-2.5 sm:px-5"
