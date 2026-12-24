@@ -67,6 +67,14 @@ function onExpandClose() {
 const dryRunActive = computed(() => Boolean(status.value?.dryRunEnv || status.value?.dryRun))
 const canSend = computed(() => Boolean(scheduleText.value || meditationText.value))
 
+type ChannelRunRow = {
+  key: string
+  label: string
+  part: string
+  ok: boolean
+  error: string
+}
+
 function flattenResults(results: PackResults | null | undefined): [string, ChannelResult][] {
   if (!results) return []
   if ('meditation' in results || 'schedule' in results) {
@@ -80,6 +88,44 @@ function flattenResults(results: PackResults | null | undefined): [string, Chann
     .map(([k, v]) => [channelMeta[k as Channel]?.label || k, v])
 }
 
+function channelRunRows(results: PackResults | null | undefined): ChannelRunRow[] {
+  if (!results) return []
+  const nested = 'meditation' in results || 'schedule' in results
+  const parts: { id: 'meditation' | 'schedule' | null, label: string }[] = nested
+    ? [
+        { id: 'meditation', label: 'медитация' },
+        { id: 'schedule', label: 'расписание' }
+      ]
+    : [{ id: null, label: '' }]
+  const rows: ChannelRunRow[] = []
+  for (const part of parts) {
+    const pack = part.id
+      ? (results as { meditation?: Record<string, ChannelResult>, schedule?: Record<string, ChannelResult> })[part.id]
+      : results as Record<string, ChannelResult>
+    for (const [ch, r] of Object.entries(pack || {})) {
+      const label = channelMeta[ch as Channel]?.label || ch
+      rows.push({
+        key: `${part.id || 'pack'}-${ch}`,
+        label,
+        part: part.label,
+        ok: Boolean(r?.ok),
+        error: r?.ok ? '' : (r?.error || 'ошибка отправки')
+      })
+    }
+  }
+  return rows
+}
+
+const lastRunRows = computed(() => channelRunRows(status.value?.results))
+const failedRunRows = computed(() => lastRunRows.value.filter(r => !r.ok))
+const failedChannels = computed(() => {
+  const names: string[] = []
+  for (const row of failedRunRows.value) {
+    if (!names.includes(row.label)) names.push(row.label)
+  }
+  return names
+})
+
 const statusLine = computed(() => {
   const s = status.value
   if (!s?.lastRunAt) return 'Ещё не отправляли'
@@ -87,13 +133,11 @@ const statusLine = computed(() => {
   const trig = s.lastTrigger === 'cron' ? 'авто' : 'вручную'
   const flat = flattenResults(s.results)
   const allOk = s.allOk === true || (s.allOk == null && s.lastOk === true)
-  const anyOk = flat.length ? flat.some(([, r]) => r?.ok) : Boolean(s.lastOk)
-  const verdict = allOk ? 'ok' : anyOk ? 'частично' : 'fail'
+  const anyFail = flat.some(([, r]) => !r?.ok)
+  const anyOk = flat.some(([, r]) => r?.ok)
+  const verdict = allOk ? 'ok' : anyFail && anyOk ? 'частично' : 'fail'
   const dry = s.dryRun ? ' · dry-run' : ''
-  const ch = flat.length
-    ? ' · ' + flat.map(([k, v]) => `${k}:${v?.ok ? 'ok' : 'fail'}`).join(' ')
-    : ''
-  return `${when} · ${trig} · ${verdict}${dry}${ch}`
+  return `${when} · ${trig} · ${verdict}${dry}`
 })
 
 function toggleChannel(c: Channel) {
@@ -131,7 +175,6 @@ async function loadPreview() {
     count.value = data.digest?.count || data.count || 0
     source.value = data.digest?.source || data.source || ''
     warning.value = data.warning || ''
-    status.value = data.status || status.value
   } catch (err) {
     error.value = err instanceof Error ? err.message : 'сеть'
   } finally {
@@ -209,9 +252,12 @@ async function sendNow() {
   }
 }
 
+async function refreshAll() {
+  await Promise.all([loadPreview(), loadStatus()])
+}
+
 onMounted(() => {
-  loadPreview()
-  loadStatus()
+  refreshAll()
 })
 </script>
 
@@ -223,7 +269,7 @@ onMounted(() => {
           type="button"
           class="btn btn-ghost btn-sm"
           :disabled="loading"
-          @click="loadPreview"
+          @click="refreshAll"
         >
           <RefreshCw
             class="size-3.5"
@@ -273,11 +319,43 @@ onMounted(() => {
           {{ error }}
         </p>
         <p
-          v-if="status?.error && status.allOk === false"
+          v-if="status?.error && status.allOk === false && !failedRunRows.length"
           class="mt-2 text-xs text-ember-400"
         >
           Ошибка запуска: {{ status.error }}
         </p>
+        <div
+          v-if="failedRunRows.length"
+          class="mt-3 rounded-xl bg-ember-400/10 px-3 py-2 ring-1 ring-ember-400/40"
+          role="alert"
+        >
+          <p class="text-xs font-medium text-ember-400">
+            Не ушло: {{ failedChannels.join(', ') }}
+          </p>
+          <ul class="mt-2 flex flex-col gap-1">
+            <li
+              v-for="row in lastRunRows"
+              :key="row.key"
+              class="text-xs"
+              :class="row.ok ? 'text-[var(--desk-muted)]' : 'text-ember-400'"
+            >
+              {{ row.label }}<template v-if="row.part"> · {{ row.part }}</template>:
+              {{ row.ok ? 'ушло' : row.error }}
+            </li>
+          </ul>
+        </div>
+        <ul
+          v-else-if="lastRunRows.length && status?.allOk !== false"
+          class="mt-3 flex flex-col gap-1"
+        >
+          <li
+            v-for="row in lastRunRows"
+            :key="row.key"
+            class="text-xs text-[var(--desk-muted)]"
+          >
+            {{ row.label }}<template v-if="row.part"> · {{ row.part }}</template>: ушло
+          </li>
+        </ul>
       </div>
 
       <div class="field">

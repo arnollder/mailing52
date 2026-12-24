@@ -20,6 +20,7 @@ import {
   buildDigest,
   getScheduleStatus,
   moscowNow,
+  recordScheduleLaunchFailure,
   sendMorningPack,
   startScheduleCron
 } from './schedule.mjs'
@@ -49,6 +50,7 @@ import {
   getVapidPublicKey,
   isWebPushConfigured,
   notifyFlyerStatus,
+  notifyMorningPackFailure,
   notifyNewFlyerProposal,
   notifySiteChatDone,
   notifySiteChatRejected,
@@ -102,6 +104,11 @@ function parseJsonBody(raw) {
   } catch {
     throw Object.assign(new Error('кривой json'), { status: 400 })
   }
+}
+
+function publicScheduleStatus() {
+  const status = getScheduleStatus()
+  return { ...status, results: publicSendResults(status.results) }
 }
 
 function publicSendResults(results) {
@@ -172,6 +179,13 @@ function requireAny(req, res) {
   return requireAuth(req, res, json)
 }
 
+function netErrorMessage(err) {
+  const base = err instanceof Error ? err.message : String(err)
+  const cause = err?.cause
+  const extra = cause?.code || cause?.message
+  return extra && extra !== base ? `${base}: ${extra}` : base
+}
+
 async function sendMax(text, { format } = {}) {
   const token = process.env.MAX_BOT_TOKEN
   const chatId = process.env.MAX_CHAT_ID
@@ -179,31 +193,35 @@ async function sendMax(text, { format } = {}) {
     return { ok: false, error: 'MAX не настроен (MAX_BOT_TOKEN / MAX_CHAT_ID)' }
   }
 
-  const url = `${MAX_API}/messages?chat_id=${encodeURIComponent(chatId)}`
-  const body = { text }
-  if (format) body.format = format
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: {
-      Authorization: token,
-      'Content-Type': 'application/json'
-    },
-    body: JSON.stringify(body)
-  })
-  const raw = await res.text()
-  let data
   try {
-    data = JSON.parse(raw)
-  } catch {
-    data = { raw }
-  }
-  if (!res.ok) {
-    return { ok: false, error: `MAX HTTP ${res.status}`, detail: data }
-  }
-  return {
-    ok: true,
-    url: data?.message?.url,
-    mid: data?.message?.body?.mid
+    const url = `${MAX_API}/messages?chat_id=${encodeURIComponent(chatId)}`
+    const body = { text }
+    if (format) body.format = format
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: token,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(body)
+    })
+    const raw = await res.text()
+    let data
+    try {
+      data = JSON.parse(raw)
+    } catch {
+      data = { raw }
+    }
+    if (!res.ok) {
+      return { ok: false, error: `MAX HTTP ${res.status}`, detail: data }
+    }
+    return {
+      ok: true,
+      url: data?.message?.url,
+      mid: data?.message?.body?.mid
+    }
+  } catch (err) {
+    return { ok: false, error: netErrorMessage(err) }
   }
 }
 
@@ -214,32 +232,36 @@ async function sendTelegram(text, { parseMode } = {}) {
     return { ok: false, error: 'Telegram не настроен (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID)' }
   }
 
-  const url = `https://api.telegram.org/bot${token}/sendMessage`
-  const payload = { chat_id: chatId, text, disable_web_page_preview: true }
-  if (parseMode) payload.parse_mode = parseMode
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  })
-  const raw = await res.text()
-  let data
   try {
-    data = JSON.parse(raw)
-  } catch {
-    data = { raw }
-  }
-  if (!res.ok || !data.ok) {
-    return {
-      ok: false,
-      error: data?.description || `Telegram HTTP ${res.status}`,
-      detail: data
+    const url = `https://api.telegram.org/bot${token}/sendMessage`
+    const payload = { chat_id: chatId, text, disable_web_page_preview: true }
+    if (parseMode) payload.parse_mode = parseMode
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+    const raw = await res.text()
+    let data
+    try {
+      data = JSON.parse(raw)
+    } catch {
+      data = { raw }
     }
-  }
-  return {
-    ok: true,
-    messageId: data?.result?.message_id ?? null,
-    chatId: data?.result?.chat?.id ?? chatId
+    if (!res.ok || !data.ok) {
+      return {
+        ok: false,
+        error: data?.description || `Telegram HTTP ${res.status}`,
+        detail: data
+      }
+    }
+    return {
+      ok: true,
+      messageId: data?.result?.message_id ?? null,
+      chatId: data?.result?.chat?.id ?? chatId
+    }
+  } catch (err) {
+    return { ok: false, error: netErrorMessage(err) }
   }
 }
 
@@ -388,20 +410,39 @@ async function dispatchChannels(payload, channels) {
   const results = {}
   const rich = typeof payload === 'object' && payload !== null && !Array.isArray(payload)
   const jobs = []
+  const run = (name, fn) => {
+    jobs.push(
+      Promise.resolve()
+        .then(fn)
+        .then((r) => { results[name] = r || { ok: false, error: 'пустой ответ' } })
+        .catch((err) => { results[name] = { ok: false, error: netErrorMessage(err) } })
+    )
+  }
   if (channels.includes('max')) {
     const text = textForChannel(payload, 'max')
-    jobs.push(sendMax(text, rich ? { format: 'html' } : undefined).then(r => { results.max = r }))
+    run('max', () => sendMax(text, rich ? { format: 'html' } : undefined))
   }
   if (channels.includes('telegram')) {
     const text = textForChannel(payload, 'telegram')
-    jobs.push(sendTelegram(text, rich ? { parseMode: 'HTML' } : undefined).then(r => { results.telegram = r }))
+    run('telegram', () => sendTelegram(text, rich ? { parseMode: 'HTML' } : undefined))
   }
   if (channels.includes('whatsapp')) {
     const text = textForChannel(payload, 'whatsapp')
-    jobs.push(sendWaText(text).then(r => { results.whatsapp = r }))
+    run('whatsapp', () => sendWaText(text))
   }
   await Promise.all(jobs)
   return results
+}
+
+async function alertMorningPackFailure(pack) {
+  try {
+    const out = await notifyMorningPackFailure(pack)
+    if (!out?.skipped) {
+      console.log('[push] morning pack fail', out?.sent ?? 0, 'sent,', out?.failed ?? 0, 'failed')
+    }
+  } catch (err) {
+    console.warn('[push] morning pack fail notify', err instanceof Error ? err.message : err)
+  }
 }
 
 const server = createServer(async (req, res) => {
@@ -772,7 +813,7 @@ const server = createServer(async (req, res) => {
         return json(res, 502, {
           ok: false,
           error: errors.join('; ') || 'preview failed',
-          status: getScheduleStatus()
+          status: publicScheduleStatus()
         })
       }
 
@@ -786,25 +827,26 @@ const server = createServer(async (req, res) => {
         count: digest?.count || 0,
         source: digest?.source || '',
         warning: errors.join('; ') || undefined,
-        status: getScheduleStatus()
+        status: publicScheduleStatus()
       })
     } catch (err) {
       return json(res, 502, {
         ok: false,
         error: err instanceof Error ? err.message : 'schedule preview error',
-        status: getScheduleStatus()
+        status: publicScheduleStatus()
       })
     }
   }
 
   if (req.method === 'GET' && url.pathname === '/api/schedule/status') {
     if (!requireMail(req, res)) return
-    return json(res, 200, { ok: true, status: getScheduleStatus(), moscow: moscowNow() })
+    return json(res, 200, { ok: true, status: publicScheduleStatus(), moscow: moscowNow() })
   }
 
   // Принудительная отправка morning pack (медитация + расписание)
   if (req.method === 'POST' && url.pathname === '/api/schedule/send') {
     if (!requireMail(req, res)) return
+    let trigger = 'manual'
     try {
       const raw = await readBody(req)
       const body = parseJsonBody(raw)
@@ -815,18 +857,27 @@ const server = createServer(async (req, res) => {
         return json(res, 400, { ok: false, error: 'Не выбран канал' })
       }
       const dryRun = body.dryRun === true || process.env.SCHEDULE_DRY_RUN === '1'
+      trigger = body.trigger === 'cron' ? 'cron' : 'manual'
       const out = await sendMorningPack({
         sendFn: dispatchChannels,
         channels,
-        trigger: body.trigger === 'cron' ? 'cron' : 'manual',
+        trigger,
         dryRun
       })
-      return json(res, out.ok ? 200 : 502, { ...out, results: publicSendResults(out.results) })
+      await alertMorningPackFailure(out)
+      return json(res, out.ok ? 200 : 502, {
+        ...out,
+        results: publicSendResults(out.results),
+        status: publicScheduleStatus()
+      })
     } catch (err) {
+      const error = err instanceof Error ? err.message : 'schedule send error'
+      recordScheduleLaunchFailure({ error, trigger })
+      await alertMorningPackFailure({ allOk: false, error, dryRun: process.env.SCHEDULE_DRY_RUN === '1' })
       return json(res, 500, {
         ok: false,
-        error: err instanceof Error ? err.message : 'schedule send error',
-        status: getScheduleStatus()
+        error,
+        status: publicScheduleStatus()
       })
     }
   }
@@ -1237,11 +1288,19 @@ server.listen(PORT, HOST, () => {
     })
   startScheduleCron(async (trigger) => {
     console.log(`[schedule] ${trigger} start`)
-    const out = await sendMorningPack({
-      sendFn: dispatchChannels,
-      channels: ['telegram', 'max', 'whatsapp'],
-      trigger
-    })
+    let out
+    try {
+      out = await sendMorningPack({
+        sendFn: dispatchChannels,
+        channels: ['telegram', 'max', 'whatsapp'],
+        trigger
+      })
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err)
+      await alertMorningPackFailure({ allOk: false, error })
+      throw err
+    }
+    await alertMorningPackFailure(out)
     console.log(
       `[schedule] ${trigger} done`,
       out.allOk ? 'allOk' : out.ok ? 'partial' : 'fail',

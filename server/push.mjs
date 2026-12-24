@@ -135,6 +135,75 @@ export async function notifyMailers(payload) {
   return sendTo(listByRoles(['digital', 'mailer', 'operator']), payload)
 }
 
+/** Основной токен Digital (+ legacy operator). */
+export async function notifyDigital(payload) {
+  return sendTo(listByRoles(['digital', 'operator']), payload)
+}
+
+const PACK_CHANNEL_LABEL = {
+  telegram: 'Telegram',
+  max: 'MAX',
+  whatsapp: 'WhatsApp'
+}
+const PACK_PART_LABEL = {
+  meditation: 'медитация',
+  schedule: 'расписание'
+}
+
+/**
+ * Неуспешные пункты утреннего pack: канал + часть (медитация/расписание).
+ * @param {unknown} results
+ * @returns {{ channel: string, part: string, error: string }[]}
+ */
+export function listMorningPackFailures(results) {
+  if (!results || typeof results !== 'object') return []
+  const out = []
+  const nested = 'meditation' in results || 'schedule' in results
+  const parts = nested
+    ? ['meditation', 'schedule']
+    : [null]
+  for (const part of parts) {
+    const row = part ? results[part] : results
+    if (!row || typeof row !== 'object') continue
+    for (const [ch, r] of Object.entries(row)) {
+      if (r && typeof r === 'object' && r.ok) continue
+      const error = r && typeof r === 'object' ? String(r.error || 'ошибка отправки') : 'ошибка отправки'
+      out.push({
+        channel: PACK_CHANNEL_LABEL[ch] || ch,
+        part: part ? PACK_PART_LABEL[part] : '',
+        error
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * Пуш Digital, если утренний pack не ушёл целиком.
+ * @param {{ results?: unknown, error?: string | null, dryRun?: boolean, allOk?: boolean }} pack
+ */
+export async function notifyMorningPackFailure(pack) {
+  if (!pack || pack.dryRun || pack.allOk === true) return { sent: 0, skipped: true }
+  const fails = listMorningPackFailures(pack.results)
+  const channels = []
+  for (const fail of fails) {
+    if (!channels.includes(fail.channel)) channels.push(fail.channel)
+  }
+  const parts = fails.map((f) => {
+    const where = f.part ? `${f.channel} · ${f.part}` : f.channel
+    return `${where}: ${f.error}`
+  })
+  const body = parts.length
+    ? `Не ушло: ${channels.join(', ')}. ${parts.join('; ')}`
+    : String(pack.error || 'ошибка запуска')
+  return notifyDigital({
+    title: parts.length ? 'Утро: не ушло в каналы' : 'Утро: ошибка запуска',
+    body: body.slice(0, 180),
+    url: '/schedule',
+    tag: 'morning-pack-fail'
+  })
+}
+
 export async function notifySiteAdmins(payload) {
   return sendTo(listByRoles(['digital', 'site_admin']), payload)
 }

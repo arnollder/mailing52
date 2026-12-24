@@ -12,6 +12,7 @@ services:
       WA_PROFILE: prod
       WA_AUTH_DIR: .wa-auth
       TZ: Europe/Moscow
+      NODE_EXTRA_CA_CERTS: /app/certs/russian-trusted-ca.pem
     volumes:
       - ./.env:/app/.env:ro
       - ./data:/app/data

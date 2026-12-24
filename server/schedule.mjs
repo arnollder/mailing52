@@ -479,6 +479,19 @@ function setStatus(patch) {
   return lastStatus
 }
 
+/** Зафиксировать падение запуска, чтобы UI не держал вчерашние «ушло». */
+export function recordScheduleLaunchFailure({ error, trigger = 'manual' } = {}) {
+  return setStatus({
+    lastRunAt: new Date().toISOString(),
+    lastTrigger: trigger === 'cron' ? 'cron' : 'manual',
+    lastOk: false,
+    allOk: false,
+    error: String(error || 'ошибка запуска'),
+    results: null,
+    dryRun: scheduleDryRunEnabled()
+  })
+}
+
 /**
  * Утренний pack: медитация + расписание — два сообщения почти одновременно.
  * @param {{
@@ -655,12 +668,9 @@ export function startScheduleCron(run) {
       .then(() => run('cron'))
       .catch((err) => {
         console.warn('[schedule] cron failed', err instanceof Error ? err.message : err)
-        setStatus({
-          lastRunAt: new Date().toISOString(),
-          lastTrigger: 'cron',
-          lastOk: false,
-          allOk: false,
-          error: err instanceof Error ? err.message : String(err)
+        recordScheduleLaunchFailure({
+          error: err instanceof Error ? err.message : String(err),
+          trigger: 'cron'
         })
       })
   }, 15_000)
