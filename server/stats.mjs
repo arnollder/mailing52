@@ -17,6 +17,8 @@ const CHANNELS = ['telegram', 'max', 'whatsapp']
 const KEEP_DAYS = 400
 const LIVE_TTL_MS = 45_000
 const FETCH_MS = 12_000
+/** Разово: декабря 2026 ещё не было снимка на 1-е, базу считаем нулём. */
+const ZERO_BASELINE_MONTH_START = '2026-12-01'
 
 const MONTHS_RU = [
   '', 'январь', 'февраль', 'март', 'апрель', 'май', 'июнь',
@@ -294,19 +296,37 @@ function liveCountsMap(live) {
   }
 }
 
+function usesZeroBaseline(startYmd) {
+  return startYmd === ZERO_BASELINE_MONTH_START
+}
+
+function sortSnapshots(snapshots) {
+  return [...(Array.isArray(snapshots) ? snapshots : [])]
+    .filter(row => parseYmd(row?.ymd))
+    .sort((a, b) => a.ymd.localeCompare(b.ymd))
+}
+
 export function buildGrowth(snapshots, live, todayYmd = moscowNow().ymd) {
   const currentStart = monthStartYmd(todayYmd)
   const prevStart = shiftMonthStart(todayYmd, -1)
   const prevEnd = monthEndYmd(prevStart)
   const liveMap = liveCountsMap(live)
+  snapshots = sortSnapshots(snapshots)
 
   const currentRows = snapshotsInRange(snapshots, currentStart, todayYmd)
   const currentChannels = {}
   let currentFrom = null
-  for (const key of CHANNELS) {
-    const base = firstKnown(currentRows, key)
-    currentChannels[key] = channelDelta(base?.[key], liveMap[key])
-    if (base && (!currentFrom || base.ymd < currentFrom)) currentFrom = base.ymd
+  if (usesZeroBaseline(currentStart)) {
+    currentFrom = currentStart
+    for (const key of CHANNELS) {
+      currentChannels[key] = channelDelta(0, liveMap[key])
+    }
+  } else {
+    for (const key of CHANNELS) {
+      const base = firstKnown(currentRows, key)
+      currentChannels[key] = channelDelta(base?.[key], liveMap[key])
+      if (base && (!currentFrom || base.ymd < currentFrom)) currentFrom = base.ymd
+    }
   }
   const current = growthBlock({
     label: monthLabel(currentStart),
@@ -316,7 +336,8 @@ export function buildGrowth(snapshots, live, todayYmd = moscowNow().ymd) {
     toYmd: todayYmd,
     channels: currentChannels,
     incomplete: Boolean(currentFrom && currentFrom !== currentStart),
-    missing: !currentFrom
+    // Декабрьская база — ноль, снимок на 1-е не нужен. Нет live → каналы «нет данных», не «снимков нет».
+    missing: usesZeroBaseline(currentStart) ? false : !currentFrom
   })
 
   const prevRows = snapshotsInRange(snapshots, prevStart, prevEnd)
@@ -324,16 +345,28 @@ export function buildGrowth(snapshots, live, todayYmd = moscowNow().ymd) {
   let prevFrom = null
   let prevTo = null
   let previousHasPair = false
-  for (const key of CHANNELS) {
-    const base = firstKnown(prevRows, key)
-    const last = lastKnown(prevRows, key)
-    const paired = Boolean(base && last && base.ymd !== last.ymd)
-    previousChannels[key] = paired
-      ? channelDelta(base[key], last[key])
-      : { from: asCount(base?.[key]), to: asCount(last?.[key]), delta: null, missing: true }
-    if (base && (!prevFrom || base.ymd < prevFrom)) prevFrom = base.ymd
-    if (last && (!prevTo || last.ymd > prevTo)) prevTo = last.ymd
-    if (paired) previousHasPair = true
+  if (usesZeroBaseline(prevStart)) {
+    prevFrom = prevStart
+    for (const key of CHANNELS) {
+      const last = lastKnown(prevRows, key)
+      previousChannels[key] = last
+        ? channelDelta(0, last[key])
+        : { from: 0, to: null, delta: null, missing: true }
+      if (last && (!prevTo || last.ymd > prevTo)) prevTo = last.ymd
+      if (last) previousHasPair = true
+    }
+  } else {
+    for (const key of CHANNELS) {
+      const base = firstKnown(prevRows, key)
+      const last = lastKnown(prevRows, key)
+      const paired = Boolean(base && last && base.ymd !== last.ymd)
+      previousChannels[key] = paired
+        ? channelDelta(base[key], last[key])
+        : { from: asCount(base?.[key]), to: asCount(last?.[key]), delta: null, missing: true }
+      if (base && (!prevFrom || base.ymd < prevFrom)) prevFrom = base.ymd
+      if (last && (!prevTo || last.ymd > prevTo)) prevTo = last.ymd
+      if (paired) previousHasPair = true
+    }
   }
   const previous = growthBlock({
     label: monthLabel(prevStart),
