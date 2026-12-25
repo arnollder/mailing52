@@ -29,12 +29,26 @@ function withUrgent(fn) {
 
 export function listUrgentProposals({ orgId, role } = {}) {
   let list = loadList().slice().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-  if (role === 'member' && orgId) list = list.filter(i => i.orgId === orgId)
+  if (role === 'member') list = list.filter(i => Boolean(orgId) && i.orgId === orgId)
   return list
 }
 
-export function getUrgentProposal(id) {
-  return loadList().find(i => i.id === id) || null
+function sameChannels(a, b) {
+  const left = [...(a || [])].map(String).sort().join(',')
+  const right = [...(b || [])].map(String).sort().join(',')
+  return left === right
+}
+
+function findRecentDuplicateLocked(list, { orgId, text, channels }) {
+  const cutoff = Date.now() - 90_000
+  return list.find((item) => {
+    if (item.orgId !== orgId) return false
+    if (String(item.text || '') !== text) return false
+    if (!sameChannels(item.channels, channels)) return false
+    if (item.status !== 'sending' && item.status !== 'sent') return false
+    const at = Date.parse(item.createdAt || '')
+    return Number.isFinite(at) && at >= cutoff
+  }) || null
 }
 
 /**
@@ -49,6 +63,17 @@ function createUrgentProposalLocked(input) {
   if (text.length < 5) throw Object.assign(new Error('Текст слишком короткий'), { status: 400 })
   if (!Array.isArray(input.channels) || !input.channels.length) {
     throw Object.assign(new Error('Не выбран канал'), { status: 400 })
+  }
+  const list = loadList()
+  if (input.status === 'sending') {
+    const dup = findRecentDuplicateLocked(list, {
+      orgId: input.orgId,
+      text,
+      channels: input.channels
+    })
+    if (dup) {
+      throw Object.assign(new Error('это срочное уже отправляли только что'), { status: 409, item: dup })
+    }
   }
   const now = new Date().toISOString()
   const mailRole = input.createdByRole === 'operator'
@@ -69,7 +94,6 @@ function createUrgentProposalLocked(input) {
     createdAt: now,
     updatedAt: now
   }
-  const list = loadList()
   list.unshift(item)
   saveList(list)
   return item

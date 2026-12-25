@@ -44,6 +44,7 @@ const statusRu: Record<string, string> = {
   approved: 'одобрено',
   rejected: 'отклонено',
   sent: 'отправлено',
+  sending: 'отправляется',
   failed: 'не ушло'
 }
 
@@ -130,14 +131,16 @@ async function moderate(item: UrgentItem, action: 'approve' | 'reject') {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({})
     })
-    const data = await res.json().catch(() => ({})) as { ok?: boolean, error?: string }
+    const data = await res.json().catch(() => ({})) as { ok?: boolean, allOk?: boolean, error?: string }
     if (!res.ok || !data.ok) {
       toast.add({ title: 'Модерация не прошла', description: data.error || `HTTP ${res.status}`, tone: 'error' })
       return
     }
     toast.add({
-      title: action === 'approve' ? 'Одобрено и отправлено' : 'Отклонено',
-      tone: action === 'approve' ? 'success' : 'neutral'
+      title: action === 'approve'
+        ? (data.allOk ? 'Одобрено и отправлено' : 'Одобрено, ушло частично')
+        : 'Отклонено',
+      tone: action === 'approve' ? (data.allOk ? 'success' : 'warning') : 'neutral'
     })
     await loadItems()
   } catch (err) {

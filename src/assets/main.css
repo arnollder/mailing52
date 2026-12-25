@@ -295,10 +295,6 @@ input.input[type='date'] {
   outline-offset: -2px;
 }
 
-.flyer-badge {
-  backdrop-filter: blur(4px);
-}
-
 .channel-dot-online {
   box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.2);
 }

@@ -399,7 +399,9 @@ async function sendNow(f: FlyerApi) {
       })
     } else {
       toast.add({
-        title: data.dryRun ? 'Dry-run ok' : (data.allOk ? 'Флаер ушёл' : 'Ушло частично'),
+        title: data.dryRun
+          ? (data.allOk ? 'Dry-run ok' : 'Dry-run частично')
+          : (data.allOk ? 'Флаер ушёл' : 'Ушло частично'),
         description: parts.join(' · '),
         tone: data.allOk ? 'success' : 'warning'
       })
@@ -454,6 +456,7 @@ async function moderate(f: FlyerApi, action: 'approve' | 'reject') {
 }
 
 async function cancel(f: FlyerApi) {
+  if (!window.confirm(`Отменить флаер «${f.title}»?`)) return
   try {
     const res = await apiFetch(`/api/flyers/${f.id}`, { method: 'DELETE' })
     const data = await res.json().catch(() => ({})) as { ok?: boolean, error?: string }
@@ -558,6 +561,12 @@ onUnmounted(() => {
                 <span class="min-w-0">
                   <span class="block truncate text-sm font-semibold">
                     {{ flyer.title }}
+                  </span>
+                  <span
+                    v-if="isOperator && flyer.orgLabel"
+                    class="mt-0.5 block truncate text-xs text-[var(--desk-muted)]"
+                  >
+                    {{ flyer.orgLabel }}
                   </span>
                   <span
                     v-if="flyer.place"

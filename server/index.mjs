@@ -21,8 +21,10 @@ import {
   getScheduleStatus,
   moscowNow,
   recordScheduleLaunchFailure,
+  markCronDayDone,
   sendMorningPack,
-  startScheduleCron
+  startScheduleCron,
+  withMorningPackLock
 } from './schedule.mjs'
 import { buildMeditation } from './meditation.mjs'
 import {
@@ -75,7 +77,8 @@ import {
   setMessageDone,
   setMessageRejected
 } from './site-chats.mjs'
-import { ensureWa, getWaGroupInfo, getWaQr, getWaStatus, sendWaImage, sendWaText } from './wa.mjs'
+import { ensureWa, getWaGroupInfo, getWaQr, getWaStatus, sendWaImage, sendWaText, skipConnect } from './wa.mjs'
+import { publicSendResults } from './public-results.mjs'
 import { withOrgPrefix } from './org-prefix.mjs'
 import { getSubscriberStats, startStatsCron } from './stats.mjs'
 
@@ -112,29 +115,6 @@ function publicScheduleStatus() {
   return { ...status, results: publicSendResults(status.results) }
 }
 
-function publicSendResults(results) {
-  if (!results || typeof results !== 'object') return results
-  if (results.meditation || results.schedule) {
-    return {
-      meditation: publicSendResults(results.meditation),
-      schedule: publicSendResults(results.schedule)
-    }
-  }
-  const out = {}
-  for (const [key, value] of Object.entries(results)) {
-    if (!value || typeof value !== 'object') {
-      out[key] = value
-      continue
-    }
-    out[key] = {
-      ok: Boolean(value.ok),
-      ...(value.dryRun ? { dryRun: true } : {}),
-      ...(value.ok ? {} : { error: value.error || 'ошибка отправки' })
-    }
-  }
-  return out
-}
-
 function readBody(req) {
   return new Promise((resolveBody, reject) => {
     const chunks = []
@@ -151,10 +131,6 @@ function readBody(req) {
     req.on('end', () => resolveBody(Buffer.concat(chunks).toString('utf8')))
     req.on('error', reject)
   })
-}
-
-function requireApiKey(req, res, _url) {
-  return Boolean(requireAuth(req, res, json))
 }
 
 /** Рассылка: digital | mailer | dev */
@@ -540,10 +516,10 @@ const server = createServer(async (req, res) => {
       const raw = await readBody(req)
       const body = parseJsonBody(raw)
       const endpoint = body.endpoint || body.subscription?.endpoint
-      await removePushSubscription(endpoint)
+      await removePushSubscription(endpoint, { orgId: principal.orgId, role: principal.role })
       return json(res, 200, { ok: true })
     } catch (err) {
-      return json(res, 400, {
+      return json(res, err?.status || 400, {
         ok: false,
         error: err instanceof Error ? err.message : 'unsubscribe error'
       })
@@ -745,17 +721,28 @@ const server = createServer(async (req, res) => {
       }
 
       const outgoing = withOrgPrefix(text, principal.label)
-      const results = await dispatchChannels(outgoing, channels)
-      const anyOk = Object.values(results).some(r => r && r.ok)
-      const allOk = channels.every(c => results[c]?.ok)
       const item = await createUrgentProposal({
         text,
         channels,
         orgId: principal.orgId,
         orgLabel: principal.label,
         createdByRole: principal.role,
-        status: anyOk ? 'sent' : 'failed'
+        status: 'sending'
       })
+      let results
+      try {
+        results = await dispatchChannels(outgoing, channels)
+      } catch (err) {
+        await updateUrgentProposal(item.id, {
+          status: 'failed',
+          sendResults: publicSendResults(Object.fromEntries(
+            channels.map(c => [c, { ok: false, error: err instanceof Error ? err.message : 'ошибка отправки' }])
+          ))
+        })
+        throw err
+      }
+      const anyOk = Object.values(results).some(r => r && r.ok)
+      const allOk = channels.every(c => results[c]?.ok)
       await updateUrgentProposal(item.id, { sendResults: publicSendResults(results), status: anyOk ? 'sent' : 'failed' })
 
       return json(res, anyOk ? 200 : 502, {
@@ -765,7 +752,7 @@ const server = createServer(async (req, res) => {
         results: publicSendResults(results)
       })
     } catch (err) {
-      return json(res, 500, {
+      return json(res, err?.status || 500, {
         ok: false,
         error: err instanceof Error ? err.message : 'server error'
       })
@@ -795,12 +782,13 @@ const server = createServer(async (req, res) => {
       if (action === 'approve') {
         const results = await dispatchChannels(withOrgPrefix(item.text, item.orgLabel), item.channels)
         const anyOk = Object.values(results).some(r => r && r.ok)
+        const allOk = (item.channels || []).every(c => results[c]?.ok)
         item = await updateUrgentProposal(id, {
           sendResults: publicSendResults(results),
           status: anyOk ? 'sent' : 'failed'
         })
         notifyUrgentStatus(item, anyOk ? 'отправлено' : 'ошибка отправки').catch(() => {})
-        return json(res, anyOk ? 200 : 502, { ok: anyOk, item, results: publicSendResults(results) })
+        return json(res, anyOk ? 200 : 502, { ok: anyOk, allOk, item, results: publicSendResults(results) })
       }
 
       notifyUrgentStatus(item, 'отклонено').catch(() => {})
@@ -885,12 +873,13 @@ const server = createServer(async (req, res) => {
       }
       const dryRun = body.dryRun === true || process.env.SCHEDULE_DRY_RUN === '1'
       trigger = body.trigger === 'cron' ? 'cron' : 'manual'
-      const out = await sendMorningPack({
+      const out = await withMorningPackLock(() => sendMorningPack({
         sendFn: dispatchChannels,
         channels,
         trigger,
         dryRun
-      })
+      }))
+      if (!out.dryRun && out.ok) markCronDayDone(moscowNow().ymd)
       await alertMorningPackFailure(out)
       return json(res, out.ok ? 200 : 502, {
         ...out,
@@ -927,7 +916,7 @@ const server = createServer(async (req, res) => {
     if (!principal) return
     const flyer = getFlyerRaw(flyerImageMatch[1])
     if (!flyer) return json(res, 404, { ok: false, error: 'нет картинки' })
-    if (principal.role === 'member' && flyer.orgId && flyer.orgId !== principal.orgId) {
+    if (principal.role === 'member' && flyer.orgId !== principal.orgId) {
       return json(res, 403, { ok: false, error: 'чужой флаер' })
     }
     const path = resolveFlyerImagePath(flyer)
@@ -1033,7 +1022,7 @@ const server = createServer(async (req, res) => {
       if (!principal) return
       const flyer = getFlyer(id)
       if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
-      if (principal.role === 'member' && flyer.orgId && flyer.orgId !== principal.orgId) {
+      if (principal.role === 'member' && flyer.orgId !== principal.orgId) {
         return json(res, 403, { ok: false, error: 'чужой флаер' })
       }
       return json(res, 200, { ok: true, flyer })
@@ -1099,9 +1088,16 @@ const server = createServer(async (req, res) => {
         const ok = await deleteFlyer(id)
         return json(res, ok ? 200 : 404, { ok })
       }
-      const flyer = await cancelFlyer(id)
-      if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
-      return json(res, 200, { ok: true, flyer })
+      try {
+        const flyer = await cancelFlyer(id)
+        if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
+        return json(res, 200, { ok: true, flyer })
+      } catch (err) {
+        return json(res, err?.status || 400, {
+          ok: false,
+          error: err instanceof Error ? err.message : 'flyer cancel error'
+        })
+      }
     }
   }
 
@@ -1315,25 +1311,26 @@ server.listen(PORT, HOST, () => {
 
   startScheduleCron(async (trigger) => {
     console.log(`[schedule] ${trigger} start`)
-    let out
+    let out = { ok: false, anyOk: false, dryRun: process.env.SCHEDULE_DRY_RUN === '1' }
     try {
-      out = await sendMorningPack({
+      out = await withMorningPackLock(() => sendMorningPack({
         sendFn: dispatchChannels,
         channels: ['telegram', 'max', 'whatsapp'],
         trigger
-      })
+      }))
+      await alertMorningPackFailure(out)
+      console.log(
+        `[schedule] ${trigger} done`,
+        out.allOk ? 'allOk' : out.ok ? 'partial' : 'fail',
+        'med=', out.meditation?.title || '—',
+        'meetings=', out.digest?.count
+      )
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err)
       await alertMorningPackFailure({ allOk: false, error })
-      throw err
+      recordScheduleLaunchFailure({ error, trigger })
+      console.warn('[schedule] pack failed', error)
     }
-    await alertMorningPackFailure(out)
-    console.log(
-      `[schedule] ${trigger} done`,
-      out.allOk ? 'allOk' : out.ok ? 'partial' : 'fail',
-      'med=', out.meditation?.title || '—',
-      'meetings=', out.digest?.count
-    )
     try {
       const fly = await processFlyerWindows(dispatchFlyerMessage)
       console.log(`[flyers] ${trigger} windows`, fly.count, fly.dryRun ? 'dry-run' : '')
@@ -1348,9 +1345,10 @@ server.listen(PORT, HOST, () => {
     } catch (err) {
       console.warn('[flyers] purge failed', err instanceof Error ? err.message : err)
     }
+    return out
   })
 
-  if (process.env.WA_SKIP_CONNECT === '1' || (process.env.WA_SKIP_CONNECT !== '0' && process.env.WA_ALLOW_CONNECT !== '1' && process.env.NODE_ENV !== 'production' && process.env.WA_PROFILE !== 'prod')) {
+  if (skipConnect()) {
     console.log('[wa] bootstrap skipped (local profile / WA_SKIP_CONNECT)')
     return
   }

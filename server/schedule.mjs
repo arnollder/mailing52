@@ -604,11 +604,6 @@ export async function sendMorningPack(opts) {
   }
 }
 
-/** @deprecated alias — утренний pack */
-export async function sendScheduleDigest(opts) {
-  return sendMorningPack(opts)
-}
-
 /** Локальный pnpm api не должен дублировать утро на прод-каналы (как WA_SKIP_CONNECT). */
 function scheduleCronAllowed() {
   if (process.env.SCHEDULE_CRON_DISABLE === '1') return false
@@ -617,16 +612,38 @@ function scheduleCronAllowed() {
   return false
 }
 
+let morningPackChain = Promise.resolve()
+
+/** Один morning pack за раз: cron и ручная отправка не пересекаются. */
+export function withMorningPackLock(fn) {
+  const run = morningPackChain.then(() => fn(), () => fn())
+  morningPackChain = run.then(() => undefined, () => undefined)
+  return run
+}
+
+function cronLockPath(ymd) {
+  return join(CACHE_DIR, `cron-${ymd}.lock`)
+}
+
 /** Атомарный лок на день (один хост / общий data/). */
 function claimCronDay(ymd) {
   mkdirSync(CACHE_DIR, { recursive: true })
-  const lockPath = join(CACHE_DIR, `cron-${ymd}.lock`)
   try {
-    writeFileSync(lockPath, `${process.pid} ${new Date().toISOString()}\n`, { flag: 'wx' })
+    writeFileSync(cronLockPath(ymd), `${process.pid} ${new Date().toISOString()}\n`, { flag: 'wx' })
     return true
   } catch {
     return false
   }
+}
+
+/** День уже закрыт: cron не должен слать pack повторно. */
+export function markCronDayDone(ymd) {
+  if (claimCronDay(ymd)) return true
+  return existsSync(cronLockPath(ymd))
+}
+
+export function releaseCronDay(ymd) {
+  try { unlinkSync(cronLockPath(ymd)) } catch { /* ignore */ }
 }
 
 function cleanupOldCronLocks(keepYmd) {
@@ -650,28 +667,43 @@ export function startScheduleCron(run) {
   const minute = Number(process.env.SCHEDULE_CRON_MINUTE || 0)
   const catchUpMinutes = Number(process.env.SCHEDULE_CRON_CATCHUP_MINUTES || 120)
   let lastFiredYmd = ''
+  let cronBusy = false
   console.log(`[schedule] cron ${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')} Europe/Moscow, догон ${catchUpMinutes} мин`)
   setInterval(() => {
     const now = moscowNow()
     const nowMin = now.hour * 60 + now.minute
     const startMin = hour * 60 + minute
     if (nowMin < startMin || nowMin >= startMin + catchUpMinutes) return
-    if (lastFiredYmd === now.ymd) return
+    if (cronBusy || lastFiredYmd === now.ymd) return
     if (!claimCronDay(now.ymd)) {
       lastFiredYmd = now.ymd
       console.log('[schedule] cron skip — day already claimed')
       return
     }
-    lastFiredYmd = now.ymd
+    cronBusy = true
     cleanupOldCronLocks(now.ymd)
     Promise.resolve()
       .then(() => run('cron'))
+      .then((out) => {
+        const dryRun = Boolean(out?.dryRun)
+        const anyOk = Boolean(out?.anyOk || out?.ok)
+        if (dryRun || anyOk) {
+          lastFiredYmd = now.ymd
+          return
+        }
+        releaseCronDay(now.ymd)
+        console.warn('[schedule] cron pack failed — day released for catch-up')
+      })
       .catch((err) => {
+        releaseCronDay(now.ymd)
         console.warn('[schedule] cron failed', err instanceof Error ? err.message : err)
         recordScheduleLaunchFailure({
           error: err instanceof Error ? err.message : String(err),
           trigger: 'cron'
         })
+      })
+      .finally(() => {
+        cronBusy = false
       })
   }, 15_000)
 }

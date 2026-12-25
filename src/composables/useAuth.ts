@@ -34,19 +34,20 @@ export function getAuthToken() {
   return token.value || readStored()
 }
 
-export function authHeaders(extra: HeadersInit = {}): HeadersInit {
-  const t = getAuthToken()
-  return {
-    ...extra,
-    ...(t ? { Authorization: `Bearer ${t}` } : {})
-  }
-}
-
 export async function apiFetch(input: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers || {})
   const t = getAuthToken()
   if (t && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${t}`)
-  return fetch(input, { ...init, headers })
+  const res = await fetch(input, { ...init, headers })
+  if (res.status === 401 && t) {
+    token.value = ''
+    me.value = null
+    writeStored('')
+    if (typeof location !== 'undefined' && !location.pathname.startsWith('/login')) {
+      location.replace('/login')
+    }
+  }
+  return res
 }
 
 function normalizeRole(role: string | undefined): AuthRole {
@@ -88,12 +89,16 @@ export function useAuth() {
     try {
       const res = await fetch('/api/me', { headers: { Authorization: `Bearer ${t}` } })
       const data = await res.json().catch(() => ({})) as { ok?: boolean, me?: AuthMe, error?: string }
-      if (!res.ok || !data.ok || !data.me) {
+      if (res.status === 401 || res.status === 403) {
         me.value = null
         token.value = ''
         writeStored('')
         bootError.value = data.error || `HTTP ${res.status}`
         return null
+      }
+      if (!res.ok || !data.ok || !data.me) {
+        bootError.value = data.error || `HTTP ${res.status}`
+        return me.value
       }
       me.value = {
         ...data.me,
@@ -102,9 +107,8 @@ export function useAuth() {
       bootError.value = ''
       return me.value
     } catch (err) {
-      me.value = null
       bootError.value = err instanceof Error ? err.message : 'сеть / API'
-      return null
+      return me.value
     }
   }
 

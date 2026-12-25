@@ -397,7 +397,7 @@ async function sendWaPayload(content, jid = process.env.WA_GROUP_JID) {
       } catch (err) {
         return {
           ok: false,
-          error: `Нет доступа к группе ${jid}: ${err instanceof Error ? err.message : String(err)}`
+          error: `Нет доступа к группе WhatsApp: ${err instanceof Error ? err.message : String(err)}`
         }
       }
     }

@@ -25,6 +25,7 @@ const count = ref(0)
 const source = ref('')
 const warning = ref('')
 const error = ref('')
+const statusError = ref('')
 const status = ref<{
   lastRunAt?: string | null
   lastTrigger?: string | null
@@ -161,6 +162,7 @@ const runHeadline = computed(() => {
   return ''
 })
 const statusLine = computed(() => {
+  if (statusError.value) return 'Статус не загрузился'
   const s = status.value
   if (!s?.lastRunAt) return 'Ещё не отправляли'
   const when = formatRunWhen(s.lastRunAt)
@@ -217,11 +219,18 @@ async function loadPreview() {
 }
 
 async function loadStatus() {
+  statusError.value = ''
   try {
     const res = await apiFetch('/api/schedule/status')
-    const data = await res.json().catch(() => ({})) as { ok?: boolean, status?: typeof status.value }
-    if (res.ok && data.ok) status.value = data.status || null
-  } catch { /* ignore */ }
+    const data = await res.json().catch(() => ({})) as { ok?: boolean, status?: typeof status.value, error?: string }
+    if (!res.ok || !data.ok) {
+      statusError.value = data.error || `HTTP ${res.status}`
+      return
+    }
+    status.value = data.status || null
+  } catch (err) {
+    statusError.value = err instanceof Error ? err.message : 'сеть'
+  }
 }
 
 async function sendNow() {

@@ -16,7 +16,7 @@ pnpm api          # API :3012 — локально WA по умолчанию sk
 
 | Где | Auth dir | Device name |
 |-----|----------|-------------|
-| Прод (`arnolder.ru`) | `.wa-auth` | `mailing52` |
+| Прод (`mailing52.ru`) | `.wa-auth` | `mailing52` |
 | Этот ПК | `.wa-auth-local` | `mailing52-dev` |
 | Другой ПК | свой каталог | свой QR |
 
@@ -28,7 +28,7 @@ pnpm wa:login          # QR → третья сессия в .wa-auth-local (п�
 pnpm wa:send "тест"    # шлёт с локальной сессии (если ALLOW)
 ```
 
-Локальный `pnpm api` сам не коннектится к WA (`skip`), пока не `WA_ALLOW_CONNECT=1`. Срочные в прод-группу — с https://arnolder.ru.
+Локальный `pnpm api` сам не коннектится к WA (`skip`), пока не `WA_ALLOW_CONNECT=1`. Срочные в прод-группу — с https://mailing52.ru.
 
 ### PWA
 
@@ -81,5 +81,5 @@ pnpm build
 bash deploy/deploy.sh
 ```
 
-Прод: статика + API, nginx → https://arnolder.ru  
+Прод: статика + API, nginx → https://mailing52.ru  
 `.wa-auth` на сервер **не заливается** (нужны оба флага: `SYNC_WA_AUTH=1 I_KNOW_WA_AUTH_OVERWRITE=1`).

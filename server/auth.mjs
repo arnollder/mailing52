@@ -3,8 +3,6 @@
  * Роли: member | digital | mailer | site_admin | dev
  * Источник: MAILING_TOKEN_<ORGID>=... или MAILING_TOKENS_JSON.
  */
-import { randomBytes } from 'node:crypto'
-
 /** @typedef {'member'|'digital'|'mailer'|'site_admin'|'dev'} AuthRole */
 /** @typedef {'group'|'committee'|'staff'} OrgType */
 /** @typedef {{ token: string, role: AuthRole, orgType: OrgType, orgId: string, label: string }} AuthPrincipal */
@@ -115,11 +113,6 @@ export function getAuthRegistry() {
   return byToken
 }
 
-export function reloadAuthRegistry() {
-  byToken = null
-  return getAuthRegistry()
-}
-
 export function authRegistrySize() {
   return getAuthRegistry().size
 }
@@ -179,11 +172,3 @@ export function requireRole(req, res, json, roles) {
   return principal
 }
 
-export function mintToken(orgId) {
-  const suffix = randomBytes(16).toString('base64url')
-  return `m52_${orgId}_${suffix}`
-}
-
-export function envKeyName(orgId) {
-  return envKeyForOrgId(orgId)
-}

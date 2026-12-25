@@ -85,12 +85,16 @@ function upsertPushSubscriptionLocked(sub) {
   return next
 }
 
-export async function removePushSubscription(endpoint) {
+export async function removePushSubscription(endpoint, owner = null) {
   return withSubs(() => {
     const list = loadSubs()
-    const next = list.filter(r => r.endpoint !== endpoint)
-    saveSubs(next)
-    return list.length !== next.length
+    const row = list.find(r => r.endpoint === endpoint)
+    if (!row) return false
+    if (owner && (row.orgId !== owner.orgId || row.role !== owner.role)) {
+      throw Object.assign(new Error('чужая подписка'), { status: 403 })
+    }
+    saveSubs(list.filter(r => r.endpoint !== endpoint))
+    return true
   })
 }
 
@@ -224,15 +228,6 @@ export async function notifyNewFlyerProposal(flyer) {
     body: `${flyer.orgLabel || flyer.orgId || 'Группа'}: ${flyer.title}`,
     url: '/flyers',
     tag: `flyer-${flyer.id}`
-  })
-}
-
-export async function notifyNewUrgentProposal(item) {
-  return notifyMailers({
-    title: 'Срочное предложение',
-    body: `${item.orgLabel || item.orgId || 'Группа'}: ${(item.text || '').slice(0, 80)}`,
-    url: '/urgent',
-    tag: `urgent-${item.id}`
   })
 }
 

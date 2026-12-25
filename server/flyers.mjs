@@ -9,6 +9,7 @@ import { resolve, dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { moscowNow } from './schedule.mjs'
 import { readJsonFile, writeJsonFile, withLock } from './json-store.mjs'
+import { publicFlyerSendResults } from './public-results.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -17,7 +18,6 @@ const FLYERS_JSON = resolve(DATA_DIR, 'flyers.json')
 const FLYERS_FILES = resolve(DATA_DIR, 'flyers')
 
 const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
-const WINDOW_BY_DAYS = { 7: 'd7', 3: 'd3', 0: 'd0' }
 const AUTO_WINDOWS = ['d7', 'd3', 'd0']
 
 function loadList() {
@@ -41,6 +41,7 @@ function publicFlyer(f) {
   const { imagePath: _imagePath, ...rest } = f
   return {
     ...rest,
+    sendResults: publicFlyerSendResults(f.sendResults),
     hasImage: Boolean(f.imagePath),
     imageUrl: f.imagePath ? `/api/flyers/${f.id}/image` : null,
     pendingManual: pendingChannels(f, 'manual', flyerDryRunEnabled())
@@ -51,7 +52,7 @@ export function listFlyers({ orgId, role } = {}) {
   let list = loadList()
     .slice()
     .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)))
-  if (role === 'member' && orgId) list = list.filter(f => f.orgId === orgId)
+  if (role === 'member') list = list.filter(f => Boolean(orgId) && f.orgId === orgId)
   return list.map(publicFlyer)
 }
 
@@ -104,8 +105,12 @@ function flyerImageExpired(eventDate, todayYmd) {
   return Number.isFinite(days) && days <= -1
 }
 
-function windowKeyForDays(days) {
-  return WINDOW_BY_DAYS[days] || null
+function dueAutoWindows(days) {
+  if (!Number.isFinite(days) || days < 0) return []
+  if (days === 0) return ['d0']
+  if (days <= 3) return ['d3']
+  if (days <= 7) return ['d7']
+  return []
 }
 
 /** Окно уже «закрыто» для текущего режима dry-run/боевого. */
@@ -344,6 +349,9 @@ export async function updateFlyer(id, input) {
     const i = list.findIndex(f => f.id === id)
     if (i < 0) return null
     const prev = list[i]
+    if (prev.status === 'sent' || prev.status === 'cancelled') {
+      throw Object.assign(new Error('этот флаер уже нельзя править'), { status: 400 })
+    }
 
     const title = input.title !== undefined ? input.title : prev.title
     const eventDate = input.eventDate !== undefined ? input.eventDate : prev.eventDate
@@ -417,6 +425,9 @@ export async function cancelFlyer(id) {
     const list = loadList()
     const i = list.findIndex(f => f.id === id)
     if (i < 0) return null
+    if (list[i].status === 'sent' || list[i].status === 'cancelled') {
+      throw Object.assign(new Error('этот флаер уже нельзя отменить'), { status: 400 })
+    }
     list[i] = { ...list[i], status: 'cancelled', updatedAt: new Date().toISOString() }
     saveList(list)
     return publicFlyer(list[i])
@@ -546,15 +557,18 @@ export async function sendFlyerById(id, window, sendFn, opts = {}) {
 
 function dueWindowForFlyer(flyer, today, dryRun) {
   const days = daysUntilEvent(flyer.eventDate, today)
-  const key = windowKeyForDays(days)
-  if (!key) return null
-  if (windowConsumed(flyer, key, dryRun)) return null
-  if (!pendingChannels(flyer, key, dryRun).length) return null
-  return key
+  for (const key of dueAutoWindows(days)) {
+    if (windowConsumed(flyer, key, dryRun)) continue
+    if (!pendingChannels(flyer, key, dryRun).length) continue
+    return key
+  }
+  return null
 }
 
 /**
- * Автоокна на сегодня (МСК). Вызывать после morning pack.
+ * Автоокна на сегодня (МСК): D−7 ловим до D−3, D−3 до дня события, D−0 в день события.
+ * Partial без метки окна дожимается на следующем утреннем прогоне.
+ * Вызывать после morning pack.
  * @param {(opts: { text: string, imagePath: string | null, channels: string[] }) => Promise<Record<string, {ok?: boolean, error?: string}>>} sendFn
  */
 export async function processFlyerWindows(sendFn, opts = {}) {

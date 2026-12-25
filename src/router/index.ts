@@ -54,18 +54,22 @@ export const router = createRouter({
 router.beforeEach(async (to) => {
   if (to.meta.public) {
     if (getAuthToken() && to.name === 'login') {
-      const { me, refreshMe, homePathFor } = useAuth()
+      const { me, refreshMe, homePathFor, bootError } = useAuth()
       if (!me.value) await refreshMe()
+      if (!me.value && getAuthToken() && bootError.value) return true
       return { path: homePathFor(me.value) }
     }
     return true
   }
   if (!getAuthToken()) return { path: '/login', query: { next: to.fullPath } }
 
-  const { me, refreshMe, homePathFor } = useAuth()
+  const { me, refreshMe, homePathFor, bootError } = useAuth()
   if (!me.value) {
     const m = await refreshMe()
-    if (!m) return { path: '/login' }
+    if (!m) {
+      if (getAuthToken() && bootError.value) return true
+      return { path: '/login' }
+    }
   }
   const roles = to.meta.roles as string[] | undefined
   if (roles?.length && !roles.includes(me.value!.role)) {

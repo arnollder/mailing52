@@ -55,7 +55,11 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const targetUrl = event.notification.data?.url || '/'
-  const absolute = new URL(targetUrl, self.location.origin).href
+  let absolute = new URL('/', self.location.origin).href
+  try {
+    const next = new URL(targetUrl, self.location.origin)
+    if (next.origin === self.location.origin) absolute = next.href
+  } catch { /* оставляем корень */ }
 
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async (clients) => {

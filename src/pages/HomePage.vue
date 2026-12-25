@@ -117,14 +117,33 @@ onMounted(async () => {
       apiFetch('/api/flyers'),
       apiFetch('/api/urgent')
     ])
-    const flyersData = await flyersRes.json().catch(() => ({})) as { ok?: boolean, flyers?: FlyerBrief[] }
+    const flyersData = await flyersRes.json().catch(() => ({})) as { ok?: boolean, flyers?: FlyerBrief[], error?: string }
     if (flyersRes.ok && flyersData.ok) liveFlyers.value = flyersData.flyers || []
+    else {
+      toast.add({
+        title: 'Обзор',
+        description: flyersData.error || `флаеры: HTTP ${flyersRes.status}`,
+        tone: 'error'
+      })
+    }
 
-    const urgentData = await urgentRes.json().catch(() => ({})) as { ok?: boolean, items?: UrgentBrief[] }
+    const urgentData = await urgentRes.json().catch(() => ({})) as { ok?: boolean, items?: UrgentBrief[], error?: string }
     if (urgentRes.ok && urgentData.ok) {
       lastUrgent.value = (urgentData.items || []).find(i => i.status === 'sent') || null
+    } else {
+      toast.add({
+        title: 'Обзор',
+        description: urgentData.error || `срочные: HTTP ${urgentRes.status}`,
+        tone: 'error'
+      })
     }
-  } catch { /* ignore */ }
+  } catch (err) {
+    toast.add({
+      title: 'Обзор',
+      description: err instanceof Error ? err.message : 'сеть / API',
+      tone: 'error'
+    })
+  }
 })
 </script>
 

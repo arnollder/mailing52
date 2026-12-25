@@ -50,7 +50,6 @@ export function usePwaInstall() {
   const tipOpen = ref(false)
 
   const isIos = computed(() => isIosDevice())
-  const canNativeInstall = computed(() => Boolean(deferredPrompt.value))
   const visible = computed(() => !installed.value)
 
   onMounted(() => {
@@ -82,7 +81,6 @@ export function usePwaInstall() {
 
   return {
     visible,
-    canNativeInstall,
     isIos,
     tipOpen,
     install,

@@ -23,7 +23,7 @@ const sidebarCollapsed = inject<Ref<boolean>>('sidebarCollapsed', ref(false))
 const router = useRouter()
 const { me, logout } = useAuth()
 const { visible: installVisible } = usePwaInstall()
-const { visible: pushVisible, init: initPush } = usePushNotifications()
+const { visible: pushVisible, init: initPush, disable: disablePush } = usePushNotifications()
 const isMobileBar = ref(
   typeof window !== 'undefined' && window.matchMedia('(max-width: 639px)').matches
 )
@@ -64,7 +64,8 @@ onUnmounted(() => {
   desktopMq?.removeEventListener('change', syncDesktop)
 })
 
-function onLogout() {
+async function onLogout() {
+  await disablePush().catch(() => {})
   logout()
   router.replace('/login')
 }
