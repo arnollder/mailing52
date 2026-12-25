@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref } from 'vue'
-import { Maximize2, Megaphone, RefreshCw, X } from 'lucide-vue-next'
+import { Check, CircleAlert, Maximize2, Megaphone, RefreshCw, X } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
 import { useToast } from '@/composables/useToast'
 import { apiFetch } from '@/composables/useAuth'
 import { channelMeta, type Channel } from '@/data/mock'
+import { moscowYmd } from '@/utils/moscow'
 
 const toast = useToast()
 
@@ -70,9 +71,37 @@ const canSend = computed(() => Boolean(scheduleText.value || meditationText.valu
 type ChannelRunRow = {
   key: string
   label: string
-  part: string
   ok: boolean
-  error: string
+}
+
+function sortChannelEntries(entries: [string, ChannelResult][]) {
+  return entries.slice().sort((a, b) => {
+    const ia = allChannels.indexOf(a[0] as Channel)
+    const ib = allChannels.indexOf(b[0] as Channel)
+    return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib)
+  })
+}
+
+function formatRunWhen(iso: string) {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return iso
+  const time = d.toLocaleTimeString('ru-RU', {
+    timeZone: 'Europe/Moscow',
+    hour: '2-digit',
+    minute: '2-digit'
+  })
+  const ymd = moscowYmd(d)
+  const today = moscowYmd()
+  if (ymd === today) return `сегодня в ${time}`
+  const [year, month, day] = today.split('-').map(Number)
+  const yesterday = moscowYmd(new Date(Date.UTC(year, month - 1, day - 1, 12)))
+  if (ymd === yesterday) return `вчера в ${time}`
+  const date = d.toLocaleDateString('ru-RU', {
+    timeZone: 'Europe/Moscow',
+    day: 'numeric',
+    month: 'long'
+  })
+  return `${date} в ${time}`
 }
 
 function flattenResults(results: PackResults | null | undefined): [string, ChannelResult][] {
@@ -91,52 +120,57 @@ function flattenResults(results: PackResults | null | undefined): [string, Chann
 function channelRunRows(results: PackResults | null | undefined): ChannelRunRow[] {
   if (!results) return []
   const nested = 'meditation' in results || 'schedule' in results
-  const parts: { id: 'meditation' | 'schedule' | null, label: string }[] = nested
+  const packs = nested
     ? [
-        { id: 'meditation', label: 'медитация' },
-        { id: 'schedule', label: 'расписание' }
+        (results as { meditation?: Record<string, ChannelResult> }).meditation || {},
+        (results as { schedule?: Record<string, ChannelResult> }).schedule || {}
       ]
-    : [{ id: null, label: '' }]
-  const rows: ChannelRunRow[] = []
-  for (const part of parts) {
-    const pack = part.id
-      ? (results as { meditation?: Record<string, ChannelResult>, schedule?: Record<string, ChannelResult> })[part.id]
-      : results as Record<string, ChannelResult>
-    for (const [ch, r] of Object.entries(pack || {})) {
-      const label = channelMeta[ch as Channel]?.label || ch
-      rows.push({
-        key: `${part.id || 'pack'}-${ch}`,
-        label,
-        part: part.label,
-        ok: Boolean(r?.ok),
-        error: r?.ok ? '' : (r?.error || 'ошибка отправки')
-      })
+    : [results as Record<string, ChannelResult>]
+  const byChannel = new Map<string, boolean>()
+  for (const pack of packs) {
+    for (const [ch, r] of Object.entries(pack)) {
+      const prev = byChannel.get(ch)
+      byChannel.set(ch, (prev ?? true) && Boolean(r?.ok))
     }
   }
-  return rows
+  return sortChannelEntries([...byChannel.entries()].map(([ch, ok]) => [ch, { ok }])).map(([ch, r]) => ({
+    key: ch,
+    label: channelMeta[ch as Channel]?.label || ch,
+    ok: Boolean(r?.ok)
+  }))
 }
 
 const lastRunRows = computed(() => channelRunRows(status.value?.results))
 const failedRunRows = computed(() => lastRunRows.value.filter(r => !r.ok))
-const failedChannels = computed(() => {
-  const names: string[] = []
-  for (const row of failedRunRows.value) {
-    if (!names.includes(row.label)) names.push(row.label)
-  }
-  return names
+const runVerdict = computed(() => {
+  const rows = lastRunRows.value
+  if (!rows.length) return null
+  const okCount = rows.filter(r => r.ok).length
+  if (okCount === rows.length) return 'all'
+  if (okCount === 0) return 'none'
+  return 'partial'
 })
-
+const runHeadline = computed(() => {
+  if (runVerdict.value === 'all') {
+    if (status.value?.dryRun) return 'Пробный прогон прошёл'
+    const sentAll = allChannels.every(ch => lastRunRows.value.some(row => row.key === ch && row.ok))
+    return sentAll ? 'Ушло во все каналы' : 'Ушло'
+  }
+  if (runVerdict.value === 'partial') return 'Ушло частично'
+  if (runVerdict.value === 'none') return 'Ничего не ушло'
+  return ''
+})
 const statusLine = computed(() => {
   const s = status.value
   if (!s?.lastRunAt) return 'Ещё не отправляли'
-  const when = new Date(s.lastRunAt).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })
-  const trig = s.lastTrigger === 'cron' ? 'авто' : 'вручную'
+  const when = formatRunWhen(s.lastRunAt)
+  const trig = s.lastTrigger === 'cron' ? 'по расписанию' : 'вручную'
   const flat = flattenResults(s.results)
   const allOk = s.allOk === true || (s.allOk == null && s.lastOk === true)
   const anyFail = flat.some(([, r]) => !r?.ok)
   const anyOk = flat.some(([, r]) => r?.ok)
-  const verdict = allOk ? 'ok' : anyFail && anyOk ? 'частично' : 'fail'
-  const dry = s.dryRun ? ' · dry-run' : ''
+  const verdict = allOk ? 'всё ушло' : anyFail && anyOk ? 'частично' : 'не ушло'
+  const dry = s.dryRun ? ' · пробный прогон' : ''
   return `${when} · ${trig} · ${verdict}${dry}`
 })
 
@@ -325,37 +359,59 @@ onMounted(() => {
           Ошибка запуска: {{ status.error }}
         </p>
         <div
-          v-if="failedRunRows.length"
-          class="mt-3 rounded-xl bg-ember-400/10 px-3 py-2 ring-1 ring-ember-400/40"
-          role="alert"
+          v-if="lastRunRows.length"
+          class="mt-3 rounded-2xl px-3.5 py-3 ring-1"
+          :class="runVerdict === 'all'
+            ? 'bg-moss-500/10 ring-moss-500/30'
+            : 'bg-ember-400/10 ring-ember-400/35'"
+          :role="runVerdict === 'all' ? 'status' : 'alert'"
         >
-          <p class="text-xs font-medium text-ember-400">
-            Не ушло: {{ failedChannels.join(', ') }}
-          </p>
-          <ul class="mt-2 flex flex-col gap-1">
+          <div class="flex items-center gap-2.5">
+            <span
+              class="grid size-7 shrink-0 place-items-center rounded-full"
+              :class="runVerdict === 'all' ? 'bg-moss-500/20 text-moss-400' : 'bg-ember-400/20 text-ember-400'"
+            >
+              <Check
+                v-if="runVerdict === 'all'"
+                class="size-3.5"
+              />
+              <CircleAlert
+                v-else
+                class="size-3.5"
+              />
+            </span>
+            <p class="text-sm font-medium">
+              {{ runHeadline }}
+            </p>
+          </div>
+          <ul
+            class="mt-3 flex flex-wrap gap-1.5"
+            role="list"
+          >
             <li
               v-for="row in lastRunRows"
               :key="row.key"
-              class="text-xs"
-              :class="row.ok ? 'text-[var(--desk-muted)]' : 'text-ember-400'"
             >
-              {{ row.label }}<template v-if="row.part"> · {{ row.part }}</template>:
-              {{ row.ok ? 'ушло' : row.error }}
+              <span
+                class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs ring-1"
+                :class="row.ok
+                  ? 'bg-moss-500/12 text-moss-400 ring-moss-500/25'
+                  : 'bg-ember-400/12 text-ember-400 ring-ember-400/30'"
+              >
+                <Check
+                  v-if="row.ok"
+                  class="size-3"
+                />
+                <X
+                  v-else
+                  class="size-3"
+                />
+                {{ row.label }}
+                <span class="sr-only">{{ row.ok ? 'ушло' : 'не ушло' }}</span>
+              </span>
             </li>
           </ul>
         </div>
-        <ul
-          v-else-if="lastRunRows.length && status?.allOk !== false"
-          class="mt-3 flex flex-col gap-1"
-        >
-          <li
-            v-for="row in lastRunRows"
-            :key="row.key"
-            class="text-xs text-[var(--desk-muted)]"
-          >
-            {{ row.label }}<template v-if="row.part"> · {{ row.part }}</template>: ушло
-          </li>
-        </ul>
       </div>
 
       <div class="field">
