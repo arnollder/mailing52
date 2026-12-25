@@ -57,7 +57,7 @@ const OK_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const toast = useToast()
 const route = useRoute()
 const router = useRouter()
-const { canSiteAdmin, isMember, me } = useAuth()
+const { canSiteAdmin, isMember, isDev, me } = useAuth()
 const blobMap = ref<Record<string, string>>({})
 
 const threads = ref<Thread[]>([])
@@ -541,11 +541,22 @@ function isMine(msg: ChatMessage) {
   return canDelete(msg)
 }
 
+/** Сторона пузыря: мастер смотрит чат с двух сторон — группа слева, админ справа. */
+function isOutgoing(msg: ChatMessage) {
+  if (isDev.value) return msg.from !== 'member'
+  return isMine(msg)
+}
+
+function showReadMark(msg: ChatMessage) {
+  return isDev.value || isMine(msg)
+}
+
 function canDelete(msg: ChatMessage) {
   const role = me.value?.role
   if (role === 'member') return msg.from === 'member'
   if (role === 'site_admin') return msg.from === 'site_admin'
   if (role === 'digital') return msg.from === 'digital'
+  if (role === 'dev') return msg.from === 'dev'
   return false
 }
 
@@ -831,11 +842,11 @@ onUnmounted(() => {
             v-for="msg in messages"
             :key="msg.id"
             class="flex"
-            :class="isMine(msg) ? 'justify-end' : 'justify-start'"
+            :class="isOutgoing(msg) ? 'justify-end' : 'justify-start'"
           >
             <div
               class="max-w-[min(100%,28rem)] rounded-2xl px-3.5 py-2.5"
-              :class="isMine(msg)
+              :class="isOutgoing(msg)
                 ? 'bg-moss-500/20 ring-1 ring-moss-400/25'
                 : 'bg-[var(--desk-elevated)] ring-1 ring-[var(--desk-line)]'"
             >
@@ -843,7 +854,7 @@ onUnmounted(() => {
                 <span class="font-medium text-[var(--desk-ink)]/80">{{ msg.authorLabel }}</span>
                 <span>{{ fmtTime(msg.createdAt) }}</span>
                 <span
-                  v-if="isMine(msg)"
+                  v-if="showReadMark(msg)"
                   class="inline-flex items-center"
                   :class="msg.read ? 'text-moss-500' : 'text-[var(--desk-muted)]'"
                   :title="msg.read ? 'Прочитано' : 'Отправлено'"

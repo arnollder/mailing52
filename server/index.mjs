@@ -157,27 +157,34 @@ function requireApiKey(req, res, _url) {
   return Boolean(requireAuth(req, res, json))
 }
 
-/** Рассылка: digital | mailer */
+/** Рассылка: digital | mailer | dev */
 function requireMail(req, res) {
-  return requireRole(req, res, json, ['digital', 'mailer'])
+  return requireRole(req, res, json, ['digital', 'mailer', 'dev'])
 }
 
 /** Участник рассылки (не site_admin) */
 function requireMailParticipant(req, res) {
-  return requireRole(req, res, json, ['digital', 'mailer', 'member'])
+  return requireRole(req, res, json, ['digital', 'mailer', 'member', 'dev'])
 }
 
 /** Чат админу сайта */
 function requireSiteChat(req, res) {
-  return requireRole(req, res, json, ['digital', 'site_admin', 'member'])
+  return requireRole(req, res, json, ['digital', 'site_admin', 'member', 'dev'])
 }
 
 function requireSiteAdmin(req, res) {
-  return requireRole(req, res, json, ['digital', 'site_admin'])
+  return requireRole(req, res, json, ['digital', 'site_admin', 'dev'])
 }
 
 function requireDigital(req, res) {
-  return requireRole(req, res, json, ['digital'])
+  return requireRole(req, res, json, ['digital', 'dev'])
+}
+
+function siteChatFrom(role) {
+  if (role === 'member') return 'member'
+  if (role === 'digital') return 'digital'
+  if (role === 'dev') return 'dev'
+  return 'site_admin'
 }
 
 function requireAny(req, res) {
@@ -1084,8 +1091,8 @@ const server = createServer(async (req, res) => {
         }
       }
       if (url.searchParams.get('hard') === '1') {
-        if (principal.role !== 'digital') {
-          return json(res, 403, { ok: false, error: 'hard delete только Digital' })
+        if (principal.role !== 'digital' && principal.role !== 'dev') {
+          return json(res, 403, { ok: false, error: 'hard delete только Digital и разработчик' })
         }
         const ok = await deleteFlyer(id)
         return json(res, ok ? 200 : 404, { ok })
@@ -1221,7 +1228,7 @@ const server = createServer(async (req, res) => {
       if (!thread || !canAccessThread(principal, thread)) {
         return json(res, 403, { ok: false, error: 'нет доступа' })
       }
-      await markSiteThreadRead(threadId, principal)
+      if (principal.role !== 'dev') await markSiteThreadRead(threadId, principal)
       return json(res, 200, {
         ok: true,
         thread,
@@ -1254,9 +1261,7 @@ const server = createServer(async (req, res) => {
           text = body.text || ''
         }
 
-        const from = principal.role === 'member'
-          ? 'member'
-          : (principal.role === 'digital' ? 'digital' : 'site_admin')
+        const from = siteChatFrom(principal.role)
 
         const message = await addSiteMessage({
           threadId: thread.id,

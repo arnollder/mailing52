@@ -12,7 +12,7 @@ let pollTimer: ReturnType<typeof setInterval> | null = null
 let subscribers = 0
 
 function canSeeSiteChat(role: string | undefined) {
-  return role === 'member' || role === 'digital' || role === 'site_admin'
+  return role === 'member' || role === 'digital' || role === 'site_admin' || role === 'dev'
 }
 
 export function publishSiteChatOpenCount(threads: ThreadOpen[]) {

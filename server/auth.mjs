@@ -1,22 +1,24 @@
 /**
  * Реестр токенов входа.
- * Роли: member | digital | mailer | site_admin
+ * Роли: member | digital | mailer | site_admin | dev
  * Источник: MAILING_TOKEN_<ORGID>=... или MAILING_TOKENS_JSON.
  */
 import { randomBytes } from 'node:crypto'
 
-/** @typedef {'member'|'digital'|'mailer'|'site_admin'} AuthRole */
+/** @typedef {'member'|'digital'|'mailer'|'site_admin'|'dev'} AuthRole */
 /** @typedef {'group'|'committee'|'staff'} OrgType */
 /** @typedef {{ token: string, role: AuthRole, orgType: OrgType, orgId: string, label: string }} AuthPrincipal */
 
 /**
  * Digital = всё; mailer = рассылка; site_admin = только чат сайту;
+ * dev = мастер разработчика (всё + наблюдатель чата);
  * member = группы/комитеты.
  */
 export const ORG_CATALOG = [
   { orgType: 'staff', orgId: 'digital', label: 'Digital (КИТ)', role: 'digital' },
   { orgType: 'staff', orgId: 'mailer', label: 'Рассыльщик', role: 'mailer' },
   { orgType: 'staff', orgId: 'site-admin', label: 'Админ сайта', role: 'site_admin' },
+  { orgType: 'staff', orgId: 'dev', label: 'Разработчик', role: 'dev' },
   { orgType: 'committee', orgId: 'mko', label: 'МКО', role: 'member' },
   { orgType: 'committee', orgId: 'litkom', label: 'Литком М52', role: 'member' },
   { orgType: 'committee', orgId: 'pso', label: 'ПСО', role: 'member' },
@@ -56,6 +58,7 @@ function normalizeRole(raw) {
   if (r === 'operator' || r === 'digital') return 'digital'
   if (r === 'mailer') return 'mailer'
   if (r === 'site_admin' || r === 'site-admin') return 'site_admin'
+  if (r === 'dev') return 'dev'
   return 'member'
 }
 
@@ -147,11 +150,7 @@ export function extractBearer(req) {
 }
 
 export function canMail(role) {
-  return role === 'digital' || role === 'mailer'
-}
-
-export function canSiteAdmin(role) {
-  return role === 'digital' || role === 'site_admin'
+  return role === 'digital' || role === 'mailer' || role === 'dev'
 }
 
 /**

@@ -24,7 +24,7 @@ const route = useRoute()
 const router = useRouter()
 const open = ref(false)
 const collapsed = ref(false)
-const { isOperator, isSiteAdmin, me, logout } = useAuth()
+const { isOperator, isSiteAdmin, isDev, me, logout } = useAuth()
 const { channels, onlineCount } = useChannels()
 const { disable: disablePush } = usePushNotifications()
 const { openCount: siteOpenCount, openCountLabel: siteOpenCountLabel } = useSiteChatOpenCount()
@@ -50,13 +50,13 @@ watch(collapsed, (v) => {
 })
 
 const allItems = [
-  { label: 'Обзор', to: '/', icon: House, roles: ['member', 'digital', 'mailer'] as const },
-  { label: 'Расписание', to: '/schedule', icon: CalendarDays, roles: ['digital', 'mailer'] as const },
-  { label: 'Рассылка', to: '/flyers', icon: Image, roles: ['member', 'digital', 'mailer'] as const },
-  { label: 'Единый Сайт', to: '/site', icon: MessagesSquare, roles: ['member', 'digital', 'site_admin'] as const },
-  { label: 'Срочное', to: '/urgent', icon: Megaphone, roles: ['member', 'digital', 'mailer'] as const },
-  { label: 'Каналы', to: '/channels', icon: Radio, roles: ['digital', 'mailer'] as const },
-  { label: 'Статистика', to: '/stats', icon: ChartPie, roles: ['digital'] as const }
+  { label: 'Обзор', to: '/', icon: House, roles: ['member', 'digital', 'mailer', 'dev'] as const },
+  { label: 'Расписание', to: '/schedule', icon: CalendarDays, roles: ['digital', 'mailer', 'dev'] as const },
+  { label: 'Рассылка', to: '/flyers', icon: Image, roles: ['member', 'digital', 'mailer', 'dev'] as const },
+  { label: 'Единый Сайт', to: '/site', icon: MessagesSquare, roles: ['member', 'digital', 'site_admin', 'dev'] as const },
+  { label: 'Срочное', to: '/urgent', icon: Megaphone, roles: ['member', 'digital', 'mailer', 'dev'] as const },
+  { label: 'Каналы', to: '/channels', icon: Radio, roles: ['digital', 'mailer', 'dev'] as const },
+  { label: 'Статистика', to: '/stats', icon: ChartPie, roles: ['digital', 'dev'] as const }
 ]
 
 const items = computed(() => {
@@ -67,6 +67,7 @@ const items = computed(() => {
 const channelTotal = computed(() => channels.value.length || 3)
 
 const footerHint = computed(() => {
+  if (isDev.value) return 'разработчик'
   if (isSiteAdmin.value) return 'админ сайта'
   if (isOperator.value) return `${onlineCount.value} / ${channelTotal.value}`
   return 'участник'

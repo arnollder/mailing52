@@ -65,6 +65,7 @@ function isOwnMessage(principal, message, thread) {
   }
   if (principal.role === 'site_admin') return message.from === 'site_admin'
   if (principal.role === 'digital') return message.from === 'digital'
+  if (principal.role === 'dev') return message.from === 'dev'
   return false
 }
 
@@ -239,6 +240,8 @@ function markThreadReadLocked(threadId, principal) {
   const store = loadStore()
   const thread = store.threads.find(t => t.id === threadId)
   if (!thread || !canAccessThread(principal, thread)) return 0
+  // мастер-наблюдатель: открытие чата не пишет readBy и не двигает чужие галочки
+  if (principal.role === 'dev') return 0
   const key = principalKey(principal)
   if (!key) return 0
   const now = new Date().toISOString()
@@ -449,7 +452,7 @@ export function resolveChatFilePath(threadId, name) {
 
 export function canAccessThread(principal, thread) {
   if (!principal || !thread) return false
-  if (principal.role === 'digital' || principal.role === 'site_admin') return true
+  if (principal.role === 'digital' || principal.role === 'site_admin' || principal.role === 'dev') return true
   if (principal.role === 'member') return thread.orgId === principal.orgId
   return false
 }

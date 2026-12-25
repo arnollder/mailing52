@@ -103,6 +103,12 @@ function listByOrg(orgId) {
   return loadSubs().filter(r => r.orgId === orgId)
 }
 
+function withDev(subs) {
+  const seen = new Set(subs.map(r => r.endpoint))
+  const extra = listByRoles(['dev']).filter(r => r.endpoint && !seen.has(r.endpoint))
+  return extra.length ? subs.concat(extra) : subs
+}
+
 async function sendTo(subs, payload) {
   if (!ensureVapid()) {
     console.warn('[push] VAPID not configured — skip')
@@ -130,14 +136,14 @@ async function sendTo(subs, payload) {
   return { sent, failed, skipped: false }
 }
 
-/** Рассылка / модерация: digital + mailer (+ legacy operator). */
+/** Рассылка / модерация: digital + mailer (+ legacy operator) + мастер. */
 export async function notifyMailers(payload) {
-  return sendTo(listByRoles(['digital', 'mailer', 'operator']), payload)
+  return sendTo(withDev(listByRoles(['digital', 'mailer', 'operator'])), payload)
 }
 
-/** Основной токен Digital (+ legacy operator). */
+/** Основной токен Digital (+ legacy operator) + мастер. */
 export async function notifyDigital(payload) {
-  return sendTo(listByRoles(['digital', 'operator']), payload)
+  return sendTo(withDev(listByRoles(['digital', 'operator'])), payload)
 }
 
 const PACK_CHANNEL_LABEL = {
@@ -205,11 +211,11 @@ export async function notifyMorningPackFailure(pack) {
 }
 
 export async function notifySiteAdmins(payload) {
-  return sendTo(listByRoles(['digital', 'site_admin']), payload)
+  return sendTo(withDev(listByRoles(['digital', 'site_admin'])), payload)
 }
 
 export async function notifyOrg(orgId, payload) {
-  return sendTo(listByOrg(orgId), payload)
+  return sendTo(withDev(listByOrg(orgId)), payload)
 }
 
 export async function notifyNewFlyerProposal(flyer) {

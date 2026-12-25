@@ -1,6 +1,6 @@
 import { computed, ref } from 'vue'
 
-export type AuthRole = 'member' | 'digital' | 'mailer' | 'site_admin'
+export type AuthRole = 'member' | 'digital' | 'mailer' | 'site_admin' | 'dev'
 export type AuthMe = {
   role: AuthRole
   orgType: 'group' | 'committee' | 'staff'
@@ -53,17 +53,22 @@ function normalizeRole(role: string | undefined): AuthRole {
   if (role === 'operator' || role === 'digital') return 'digital'
   if (role === 'mailer') return 'mailer'
   if (role === 'site_admin' || role === 'site-admin') return 'site_admin'
+  if (role === 'dev') return 'dev'
   return 'member'
 }
 
 export function useAuth() {
   const isAuthed = computed(() => Boolean(me.value && token.value))
-  /** Рассылка: digital | mailer (бывший operator) */
-  const isOperator = computed(() => me.value?.role === 'digital' || me.value?.role === 'mailer')
-  const isDigital = computed(() => me.value?.role === 'digital')
+  /** Рассылка: digital | mailer (бывший operator) | мастер */
+  const isOperator = computed(() =>
+    me.value?.role === 'digital' || me.value?.role === 'mailer' || me.value?.role === 'dev'
+  )
   const isMember = computed(() => me.value?.role === 'member')
-  const canSiteAdmin = computed(() => me.value?.role === 'digital' || me.value?.role === 'site_admin')
+  const canSiteAdmin = computed(() =>
+    me.value?.role === 'digital' || me.value?.role === 'site_admin' || me.value?.role === 'dev'
+  )
   const isSiteAdmin = computed(() => me.value?.role === 'site_admin')
+  const isDev = computed(() => me.value?.role === 'dev')
 
   function homePathFor(m: AuthMe | null | undefined) {
     if (!m) return '/login'
@@ -135,10 +140,10 @@ export function useAuth() {
     bootError,
     isAuthed,
     isOperator,
-    isDigital,
     isMember,
     canSiteAdmin,
     isSiteAdmin,
+    isDev,
     homePathFor,
     login,
     logout,

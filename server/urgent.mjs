@@ -54,6 +54,7 @@ function createUrgentProposalLocked(input) {
   const mailRole = input.createdByRole === 'operator'
     || input.createdByRole === 'digital'
     || input.createdByRole === 'mailer'
+    || input.createdByRole === 'dev'
   const status = input.status || (mailRole ? 'approved' : 'pending')
   const item = {
     id: randomUUID().slice(0, 8),

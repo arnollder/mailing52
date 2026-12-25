@@ -9,43 +9,43 @@ export const router = createRouter({
       path: '/',
       name: 'home',
       component: () => import('../pages/HomePage.vue'),
-      meta: { roles: ['digital', 'mailer', 'member'] }
+      meta: { roles: ['digital', 'mailer', 'member', 'dev'] }
     },
     {
       path: '/schedule',
       name: 'schedule',
       component: () => import('../pages/SchedulePage.vue'),
-      meta: { roles: ['digital', 'mailer'] }
+      meta: { roles: ['digital', 'mailer', 'dev'] }
     },
     {
       path: '/flyers',
       name: 'flyers',
       component: () => import('../pages/FlyersPage.vue'),
-      meta: { roles: ['digital', 'mailer', 'member'] }
+      meta: { roles: ['digital', 'mailer', 'member', 'dev'] }
     },
     {
       path: '/urgent',
       name: 'urgent',
       component: () => import('../pages/UrgentPage.vue'),
-      meta: { roles: ['digital', 'mailer', 'member'] }
+      meta: { roles: ['digital', 'mailer', 'member', 'dev'] }
     },
     {
       path: '/channels',
       name: 'channels',
       component: () => import('../pages/ChannelsPage.vue'),
-      meta: { roles: ['digital', 'mailer'] }
+      meta: { roles: ['digital', 'mailer', 'dev'] }
     },
     {
       path: '/stats',
       name: 'stats',
       component: () => import('../pages/StatsPage.vue'),
-      meta: { roles: ['digital'] }
+      meta: { roles: ['digital', 'dev'] }
     },
     {
       path: '/site',
       name: 'site',
       component: () => import('../pages/SiteChatPage.vue'),
-      meta: { roles: ['digital', 'site_admin', 'member'] }
+      meta: { roles: ['digital', 'site_admin', 'member', 'dev'] }
     }
   ],
   scrollBehavior: () => ({ top: 0 })
