@@ -279,7 +279,7 @@ onMounted(() => {
       >
         <div class="grid gap-5 lg:grid-cols-2">
           <article
-            v-for="(block, idx) in [stats?.growth.current, stats?.growth.previous]"
+            v-for="(block, idx) in [stats?.growth.previous, stats?.growth.current]"
             :key="block?.startYmd || idx"
             class="desk-surface flex flex-col items-center gap-5 px-4 py-6 sm:px-6"
           >
