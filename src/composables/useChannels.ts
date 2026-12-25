@@ -9,14 +9,14 @@ export interface LiveChannel {
   name: string
   short: string
   status: ChannelStatus
-  title: string
-  chatId: string | null
-  hasToken: boolean
+  title?: string
+  chatId?: string | null
+  hasToken?: boolean
   link: string | null
-  botUsername: string | null
-  hint: string
-  detail: string | null
-  needs: string[]
+  botUsername?: string | null
+  hint?: string
+  detail?: string | null
+  needs?: string[]
   wa?: {
     session: string
     open: boolean
@@ -38,8 +38,8 @@ async function fetchChannels() {
   loading.value = true
   inflight = (async () => {
     try {
-      const { isOperator, isMember } = useAuth()
-      if (!isOperator.value && !isMember.value) {
+      const { isAuthed } = useAuth()
+      if (!isAuthed.value) {
         channels.value = []
         error.value = null
         return

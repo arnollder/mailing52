@@ -50,12 +50,12 @@ watch(collapsed, (v) => {
 })
 
 const allItems = [
-  { label: 'Обзор', to: '/', icon: House, roles: ['member', 'digital', 'mailer', 'dev'] as const },
+  { label: 'Обзор', to: '/', icon: House, roles: ['member', 'digital', 'mailer', 'site_admin', 'dev'] as const },
   { label: 'Расписание', to: '/schedule', icon: CalendarDays, roles: ['digital', 'mailer', 'dev'] as const },
   { label: 'Рассылка', to: '/flyers', icon: Image, roles: ['member', 'digital', 'mailer', 'dev'] as const },
   { label: 'Единый Сайт', to: '/site', icon: MessagesSquare, roles: ['member', 'digital', 'site_admin', 'dev'] as const },
   { label: 'Срочное', to: '/urgent', icon: Megaphone, roles: ['member', 'digital', 'mailer', 'dev'] as const },
-  { label: 'Каналы', to: '/channels', icon: Radio, roles: ['digital', 'mailer', 'dev'] as const },
+  { label: 'Каналы', to: '/channels', icon: Radio, roles: ['dev'] as const },
   { label: 'Статистика', to: '/stats', icon: ChartPie, roles: ['digital', 'dev'] as const }
 ]
 

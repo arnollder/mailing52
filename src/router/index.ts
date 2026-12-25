@@ -9,7 +9,7 @@ export const router = createRouter({
       path: '/',
       name: 'home',
       component: () => import('../pages/HomePage.vue'),
-      meta: { roles: ['digital', 'mailer', 'member', 'dev'] }
+      meta: { roles: ['digital', 'mailer', 'member', 'site_admin', 'dev'] }
     },
     {
       path: '/schedule',
@@ -33,7 +33,7 @@ export const router = createRouter({
       path: '/channels',
       name: 'channels',
       component: () => import('../pages/ChannelsPage.vue'),
-      meta: { roles: ['digital', 'mailer', 'dev'] }
+      meta: { roles: ['dev'] }
     },
     {
       path: '/stats',

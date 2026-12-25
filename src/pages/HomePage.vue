@@ -3,9 +3,10 @@ import { computed, onMounted, ref } from 'vue'
 import { apiFetch, useAuth } from '@/composables/useAuth'
 import { CalendarDays, Megaphone, Radio, Upload } from 'lucide-vue-next'
 import PageShell from '@/components/PageShell.vue'
-import { statusClass, statusLabel, useChannels } from '@/composables/useChannels'
+import { statusClass, statusLabel, useChannels, type LiveChannel } from '@/composables/useChannels'
 import { flyerCountLabel, moscowYmd } from '@/utils/moscow'
 import { channelMeta, type Channel } from '@/data/mock'
+import { useToast } from '@/composables/useToast'
 
 type FlyerBrief = {
   id: string
@@ -30,7 +31,9 @@ const flyerStatusLabel: Record<string, string> = {
 
 const liveFlyers = ref<FlyerBrief[]>([])
 const lastUrgent = ref<UrgentBrief | null>(null)
-const { isOperator } = useAuth()
+const { isOperator, isDev, isSiteAdmin } = useAuth()
+const toast = useToast()
+const canSeeMailing = computed(() => !isSiteAdmin.value)
 
 const upcoming = computed(() => {
   const today = moscowYmd()
@@ -71,7 +74,44 @@ function formatWhen(iso?: string) {
   }
 }
 
+function legacyCopy(text: string) {
+  const previousFocus = document.activeElement as HTMLElement | null
+  const field = Object.assign(document.createElement('textarea'), { value: text })
+  field.setAttribute('readonly', '')
+  field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0'
+  document.body.append(field)
+  field.select()
+  try {
+    return document.execCommand('copy')
+  } finally {
+    field.remove()
+    previousFocus?.focus({ preventScroll: true })
+  }
+}
+
+async function copyChannelLink(ch: LiveChannel) {
+  const link = String(ch.link || '').trim()
+  if (!link) {
+    toast.add({ title: 'Каналы', description: 'нет ссылки на канал', tone: 'warning' })
+    return
+  }
+  try {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(link)
+        toast.add({ title: 'Каналы', description: 'ссылка скопирована', tone: 'success' })
+        return
+      } catch { /* insecure context / denied — last-resort below */ }
+    }
+    if (!legacyCopy(link)) throw new Error('copy failed')
+    toast.add({ title: 'Каналы', description: 'ссылка скопирована', tone: 'success' })
+  } catch {
+    toast.add({ title: 'Каналы', description: 'не удалось скопировать', tone: 'error' })
+  }
+}
+
 onMounted(async () => {
+  if (!canSeeMailing.value) return
   try {
     const [flyersRes, urgentRes] = await Promise.all([
       apiFetch('/api/flyers'),
@@ -96,10 +136,13 @@ onMounted(async () => {
           <span class="size-1.5 rounded-full bg-moss-500 channel-dot-online" />
           {{ onlineCount }}/{{ channelTotal }}
         </span>
-        <span>·</span>
-        <span>{{ flyerCountLabel(flyerInWork) }}</span>
+        <template v-if="canSeeMailing">
+          <span>·</span>
+          <span>{{ flyerCountLabel(flyerInWork) }}</span>
+        </template>
       </div>
       <RouterLink
+        v-if="canSeeMailing"
         to="/urgent"
         class="btn btn-danger btn-sm gap-1.5"
         title="Срочное"
@@ -127,6 +170,7 @@ onMounted(async () => {
             Дайджест расписания
           </RouterLink>
           <RouterLink
+            v-if="canSeeMailing"
             to="/flyers"
             class="btn btn-outline"
           >
@@ -134,7 +178,7 @@ onMounted(async () => {
             Загрузить флаер
           </RouterLink>
           <RouterLink
-            v-if="isOperator"
+            v-if="isDev"
             to="/channels"
             class="btn btn-ghost"
           >
@@ -145,7 +189,10 @@ onMounted(async () => {
       </header>
 
       <div class="grid gap-5 lg:grid-cols-2">
-        <section class="desk-surface p-4 sm:p-5">
+        <section
+          v-if="canSeeMailing"
+          class="desk-surface p-4 sm:p-5"
+        >
           <div class="mb-3 flex items-baseline justify-between">
             <h3 class="font-display text-base font-semibold">
               Ближайшие события
@@ -193,7 +240,7 @@ onMounted(async () => {
                 Каналы
               </h3>
               <RouterLink
-                v-if="isOperator"
+                v-if="isDev"
                 to="/channels"
                 class="text-xs text-moss-400 hover:underline"
               >
@@ -204,22 +251,35 @@ onMounted(async () => {
               <li
                 v-for="ch in channels"
                 :key="ch.id"
-                class="flex items-center gap-3 rounded-xl bg-[var(--desk-elevated)]/80 px-3.5 py-2.5 ring-1 ring-[var(--desk-line)]"
               >
-                <span class="grid size-7 place-items-center rounded-lg bg-moss-500/12 text-[10px] font-bold text-moss-400">
-                  {{ ch.short }}
-                </span>
-                <div class="min-w-0 flex-1">
-                  <p class="text-sm font-medium">
-                    {{ channelMeta[ch.id]?.label || ch.name }}
-                  </p>
-                </div>
-                <span
-                  class="text-[11px]"
-                  :class="statusClass(ch.status)"
+                <button
+                  type="button"
+                  class="flex w-full cursor-pointer items-center gap-3 rounded-xl bg-[var(--desk-elevated)]/80 px-3.5 py-2.5 text-left ring-1 ring-[var(--desk-line)] hover:bg-[var(--desk-hover)]"
+                  :title="ch.link ? 'Скопировать ссылку' : 'нет ссылки на канал'"
+                  :aria-label="`Скопировать ссылку ${channelMeta[ch.id]?.label || ch.name}`"
+                  @click="copyChannelLink(ch)"
                 >
-                  {{ statusLabel(ch.status) }}
-                </span>
+                  <span class="grid size-7 place-items-center rounded-lg bg-moss-500/12 text-[10px] font-bold text-moss-400">
+                    {{ ch.short }}
+                  </span>
+                  <div class="min-w-0 flex-1">
+                    <p class="text-sm font-medium">
+                      {{ channelMeta[ch.id]?.label || ch.name }}
+                    </p>
+                  </div>
+                  <span
+                    v-if="ch.link"
+                    class="text-[11px] text-[var(--desk-muted)]"
+                  >
+                    копировать
+                  </span>
+                  <span
+                    class="text-[11px]"
+                    :class="statusClass(ch.status)"
+                  >
+                    {{ statusLabel(ch.status) }}
+                  </span>
+                </button>
               </li>
             </ul>
             <p
@@ -246,7 +306,7 @@ onMounted(async () => {
           </div>
 
           <div
-            v-if="lastUrgent"
+            v-if="canSeeMailing && lastUrgent"
             class="rounded-2xl border border-ember-500/30 bg-ember-500/10 px-4 py-3.5"
           >
             <div class="mb-1.5 flex items-center gap-2">

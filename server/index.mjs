@@ -180,6 +180,21 @@ function requireDigital(req, res) {
   return requireRole(req, res, json, ['digital', 'dev'])
 }
 
+function requireDev(req, res) {
+  return requireRole(req, res, json, ['dev'])
+}
+
+function publicChannel(ch, role) {
+  if (role === 'dev') return ch
+  return {
+    id: ch.id,
+    name: ch.name,
+    short: ch.short,
+    status: ch.status,
+    link: ch.link || null
+  }
+}
+
 function siteChatFrom(role) {
   if (role === 'member') return 'member'
   if (role === 'digital') return 'digital'
@@ -548,13 +563,13 @@ const server = createServer(async (req, res) => {
     }
   }
 
-  // Каналы: операторам полный ответ, группам — только имя и статус
+  // Каналы: всем залогиненным статус + ссылка; внутрянка только dev
   if (req.method === 'GET' && url.pathname === '/api/channels') {
-    const principal = requireMailParticipant(req, res)
+    const principal = requireAny(req, res)
     if (!principal) return
     try {
       const wa = getWaStatus()
-      const waGroup = canMail(principal.role) ? await getWaGroupInfo() : null
+      const waGroup = principal.role === 'dev' ? await getWaGroupInfo() : null
 
       const tgToken = Boolean(process.env.TELEGRAM_BOT_TOKEN)
       const tgChat = process.env.TELEGRAM_CHAT_ID || null
@@ -644,23 +659,10 @@ const server = createServer(async (req, res) => {
             }
           }
         ]
-      const payload = canMail(principal.role)
-        ? channels
-        : channels.map(ch => ({
-            id: ch.id,
-            name: ch.name,
-            short: ch.short,
-            status: ch.status,
-            title: '',
-            chatId: null,
-            hasToken: false,
-            link: null,
-            botUsername: null,
-            hint: '',
-            detail: null,
-            needs: []
-          }))
-      return json(res, 200, { ok: true, channels: payload })
+      return json(res, 200, {
+        ok: true,
+        channels: channels.map(ch => publicChannel(ch, principal.role))
+      })
     } catch (err) {
       return json(res, 500, {
         ok: false,
@@ -670,14 +672,14 @@ const server = createServer(async (req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/api/wa/status') {
-    if (!requireMail(req, res)) return
+    if (!requireDev(req, res)) return
     const { authDir: _authDir, ...safe } = getWaStatus()
     return json(res, 200, { ok: true, ...safe })
   }
 
   // QR локально (png data-URL), без сторонних сервисов.
   if (req.method === 'GET' && url.pathname === '/api/wa/qr') {
-    if (!requireMail(req, res)) return
+    if (!requireDev(req, res)) return
     const qr = getWaQr()
     const st = getWaStatus()
     if (st.open) {
