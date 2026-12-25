@@ -77,6 +77,7 @@ import {
 } from './site-chats.mjs'
 import { ensureWa, getWaGroupInfo, getWaQr, getWaStatus, sendWaImage, sendWaText } from './wa.mjs'
 import { withOrgPrefix } from './org-prefix.mjs'
+import { getSubscriberStats, startStatsCron } from './stats.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -173,6 +174,10 @@ function requireSiteChat(req, res) {
 
 function requireSiteAdmin(req, res) {
   return requireRole(req, res, json, ['digital', 'site_admin'])
+}
+
+function requireDigital(req, res) {
+  return requireRole(req, res, json, ['digital'])
 }
 
 function requireAny(req, res) {
@@ -519,6 +524,19 @@ const server = createServer(async (req, res) => {
       return json(res, 400, {
         ok: false,
         error: err instanceof Error ? err.message : 'unsubscribe error'
+      })
+    }
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/stats') {
+    if (!requireDigital(req, res)) return
+    try {
+      const stats = await getSubscriberStats({ force: url.searchParams.get('fresh') === '1' })
+      return json(res, 200, { ok: true, ...stats })
+    } catch (err) {
+      return json(res, 500, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'stats error'
       })
     }
   }
@@ -1286,6 +1304,8 @@ server.listen(PORT, HOST, () => {
     .catch((err) => {
       console.warn('[flyers] startup purge failed', err instanceof Error ? err.message : err)
     })
+  startStatsCron()
+
   startScheduleCron(async (trigger) => {
     console.log(`[schedule] ${trigger} start`)
     let out

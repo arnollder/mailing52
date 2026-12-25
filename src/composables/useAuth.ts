@@ -60,6 +60,7 @@ export function useAuth() {
   const isAuthed = computed(() => Boolean(me.value && token.value))
   /** Рассылка: digital | mailer (бывший operator) */
   const isOperator = computed(() => me.value?.role === 'digital' || me.value?.role === 'mailer')
+  const isDigital = computed(() => me.value?.role === 'digital')
   const isMember = computed(() => me.value?.role === 'member')
   const canSiteAdmin = computed(() => me.value?.role === 'digital' || me.value?.role === 'site_admin')
   const isSiteAdmin = computed(() => me.value?.role === 'site_admin')
@@ -134,6 +135,7 @@ export function useAuth() {
     bootError,
     isAuthed,
     isOperator,
+    isDigital,
     isMember,
     canSiteAdmin,
     isSiteAdmin,

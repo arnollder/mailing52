@@ -36,6 +36,12 @@ export const router = createRouter({
       meta: { roles: ['digital', 'mailer'] }
     },
     {
+      path: '/stats',
+      name: 'stats',
+      component: () => import('../pages/StatsPage.vue'),
+      meta: { roles: ['digital'] }
+    },
+    {
       path: '/site',
       name: 'site',
       component: () => import('../pages/SiteChatPage.vue'),

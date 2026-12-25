@@ -3,6 +3,7 @@ import { computed, onMounted, provide, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   CalendarDays,
+  ChartPie,
   ChevronLeft,
   ChevronRight,
   House,
@@ -51,7 +52,8 @@ const allItems = [
   { label: 'Рассылка', to: '/flyers', icon: Image, roles: ['member', 'digital', 'mailer'] as const },
   { label: 'Единый Сайт', to: '/site', icon: MessagesSquare, roles: ['member', 'digital', 'site_admin'] as const },
   { label: 'Срочное', to: '/urgent', icon: Megaphone, roles: ['member', 'digital', 'mailer'] as const },
-  { label: 'Каналы', to: '/channels', icon: Radio, roles: ['digital', 'mailer'] as const }
+  { label: 'Каналы', to: '/channels', icon: Radio, roles: ['digital', 'mailer'] as const },
+  { label: 'Статистика', to: '/stats', icon: ChartPie, roles: ['digital'] as const }
 ]
 
 const items = computed(() => {
