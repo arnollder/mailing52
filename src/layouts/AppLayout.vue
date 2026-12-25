@@ -4,12 +4,11 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   CalendarDays,
   ChartPie,
-  ChevronLeft,
-  ChevronRight,
   House,
   Image,
   LogOut,
   Megaphone,
+  Menu,
   MessagesSquare,
   Radio,
   X
@@ -32,6 +31,10 @@ const { openCount: siteOpenCount, openCountLabel: siteOpenCountLabel } = useSite
 
 provide('openSidebar', () => {
   open.value = true
+})
+provide('sidebarCollapsed', collapsed)
+provide('expandSidebar', () => {
+  collapsed.value = false
 })
 
 onMounted(() => {
@@ -74,13 +77,6 @@ function isActive(path: string) {
   return route.path.startsWith(path)
 }
 
-function navTitle(item: { label: string, to: string }) {
-  if (item.to === '/site' && siteOpenCount.value) {
-    return `${item.label} · ${siteOpenCountLabel.value}`
-  }
-  return item.label
-}
-
 function navAria(item: { label: string, to: string }) {
   if (item.to === '/site' && siteOpenCount.value) {
     return `${item.label}, невыполненных: ${siteOpenCount.value}`
@@ -113,29 +109,22 @@ async function onLogout() {
     />
 
     <aside
-      class="fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-[var(--desk-line)] bg-[var(--desk-elevated)]/95 backdrop-blur-md transition-[transform,width] lg:static lg:translate-x-0"
+      class="fixed inset-y-0 left-0 z-40 flex w-60 flex-col border-r border-[var(--desk-line)] bg-[var(--desk-elevated)]/95 backdrop-blur-md transition-transform lg:static lg:translate-x-0"
       :class="[
         open ? 'translate-x-0' : '-translate-x-full',
-        collapsed ? 'lg:w-16' : 'lg:w-60'
+        collapsed ? 'lg:hidden' : 'lg:flex'
       ]"
     >
-      <div
-        class="flex items-center gap-2.5 border-b border-[var(--desk-line)] px-3 py-3.5"
-        :class="collapsed ? 'lg:flex-col lg:gap-2 lg:px-2' : ''"
-      >
+      <div class="flex items-center gap-2.5 border-b border-[var(--desk-line)] px-3 py-3.5">
         <RouterLink
           :to="isSiteAdmin ? '/site' : '/'"
           class="flex min-w-0 items-center gap-2.5"
-          :class="collapsed ? 'lg:justify-center' : ''"
           @click="close"
         >
           <span class="grid size-9 shrink-0 place-items-center rounded-xl bg-moss-500/15 text-xs font-bold tracking-wide text-moss-400 ring-1 ring-moss-400/30">
             NA
           </span>
-          <span
-            class="min-w-0 leading-tight"
-            :class="collapsed ? 'lg:hidden' : ''"
-          >
+          <span class="min-w-0 leading-tight">
             <span class="font-display block truncate text-[15px] font-semibold">Digital</span>
             <span class="block truncate text-[11px] text-[var(--desk-muted)]">М52</span>
           </span>
@@ -150,25 +139,15 @@ async function onLogout() {
             <X class="size-4" />
           </button>
         </div>
-        <div
-          class="hidden lg:block"
-          :class="collapsed ? '' : 'ms-auto'"
-        >
+        <div class="ms-auto hidden lg:block">
           <button
             type="button"
             class="btn btn-ghost"
-            :aria-label="collapsed ? 'Развернуть меню' : 'Свернуть меню'"
-            :title="collapsed ? 'Развернуть меню' : 'Свернуть меню'"
+            aria-label="Свернуть меню"
+            title="Свернуть меню"
             @click="toggleCollapsed"
           >
-            <ChevronRight
-              v-if="collapsed"
-              class="size-4"
-            />
-            <ChevronLeft
-              v-else
-              class="size-4"
-            />
+            <Menu class="size-4" />
           </button>
         </div>
       </div>
@@ -182,10 +161,8 @@ async function onLogout() {
           :class="[
             isActive(item.to)
               ? 'nav-link-active'
-              : 'nav-link-idle text-[var(--desk-muted)]',
-            collapsed ? 'lg:justify-center lg:px-2' : ''
+              : 'nav-link-idle text-[var(--desk-muted)]'
           ]"
-          :title="collapsed ? navTitle(item) : undefined"
           :aria-label="navAria(item)"
           @click="close"
         >
@@ -193,23 +170,18 @@ async function onLogout() {
             :is="item.icon"
             class="size-4 shrink-0"
           />
-          <span :class="collapsed ? 'lg:hidden' : ''">{{ item.label }}</span>
+          <span>{{ item.label }}</span>
           <span
             v-if="item.to === '/site' && siteOpenCount"
-            class="rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300"
-            :class="collapsed ? 'ms-auto lg:absolute lg:end-1 lg:top-1 lg:ms-0' : 'ms-auto'"
+            class="ms-auto rounded-full bg-amber-500/20 px-1.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300"
           >{{ siteOpenCountLabel }}</span>
         </RouterLink>
       </nav>
 
       <div
         class="space-y-3 border-t border-[var(--desk-line)] px-3 py-3.5"
-        :class="collapsed ? 'lg:px-2' : ''"
       >
-        <div
-          class="rounded-xl bg-moss-500/10 px-3 py-2.5 ring-1 ring-moss-400/20"
-          :class="collapsed ? 'lg:hidden' : ''"
-        >
+        <div class="rounded-xl bg-moss-500/10 px-3 py-2.5 ring-1 ring-moss-400/20">
           <p class="mb-1 text-[10px] uppercase tracking-[0.14em] text-moss-400/80">
             {{ me?.label || '—' }}
           </p>
@@ -225,9 +197,7 @@ async function onLogout() {
           @click="close"
         >
           <Megaphone class="size-3.5" />
-          <span :class="collapsed ? 'lg:hidden' : ''">
-            Срочное сообщение
-          </span>
+          <span>Срочное сообщение</span>
         </RouterLink>
         <RouterLink
           v-else
@@ -237,7 +207,7 @@ async function onLogout() {
           @click="close"
         >
           <MessagesSquare class="size-3.5" />
-          <span :class="collapsed ? 'lg:hidden' : ''">Единый Сайт</span>
+          <span>Единый Сайт</span>
         </RouterLink>
         <button
           type="button"
@@ -246,7 +216,7 @@ async function onLogout() {
           @click="onLogout"
         >
           <LogOut class="size-3.5" />
-          <span :class="collapsed ? 'lg:hidden' : ''">Выйти</span>
+          <span>Выйти</span>
         </button>
       </div>
     </aside>
