@@ -175,6 +175,9 @@ onUnmounted(() => {
                 class="input"
                 name="who"
               >
+                <button type="button">
+                  <selectedcontent></selectedcontent>
+                </button>
                 <option value="">
                   все
                 </option>

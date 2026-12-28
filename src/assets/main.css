@@ -234,6 +234,76 @@ input.input[type='date'] {
   border-color: color-mix(in oklab, var(--color-moss-500) 45%, transparent);
 }
 
+.input:focus-visible,
+.select:focus-visible,
+.textarea:focus-visible {
+  outline: 2px solid color-mix(in oklab, var(--color-moss-500) 55%, transparent);
+  outline-offset: 2px;
+}
+
+select.input,
+select.input::picker(select) {
+  appearance: base-select;
+}
+
+select.input {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+
+select.input::picker(select) {
+  margin-block-start: 0.35rem;
+  padding: 0.35rem;
+  border: 1px solid var(--desk-line);
+  border-radius: 0.85rem;
+  background: var(--desk-elevated);
+  color: var(--desk-ink);
+  box-shadow: 0 16px 36px rgba(0, 0, 0, 0.28);
+}
+
+select.input::picker-icon {
+  color: var(--desk-muted);
+  transition: rotate 140ms ease;
+}
+
+select.input:open::picker-icon {
+  rotate: 180deg;
+  color: var(--color-moss-400);
+}
+
+select.input option {
+  margin: 0;
+  padding: 0.5rem 0.65rem;
+  border-radius: 0.55rem;
+  background: transparent;
+  color: var(--desk-ink);
+  cursor: pointer;
+}
+
+select.input option:hover,
+select.input option:focus-visible {
+  background: var(--desk-hover);
+}
+
+select.input option:checked {
+  background: color-mix(in oklab, var(--color-moss-500) 16%, transparent);
+  color: var(--nav-active-fg);
+}
+
+select.input option::checkmark {
+  color: var(--color-moss-400);
+}
+
+@supports not (appearance: base-select) {
+  select.input option {
+    background: var(--desk-elevated);
+    color: var(--desk-ink);
+  }
+}
+
 .badge {
   display: inline-flex;
   align-items: center;
@@ -316,7 +386,8 @@ input.input[type='date'] {
 
 @media (prefers-reduced-motion: reduce) {
   .desk-page-enter,
-  .theme-toggle-knob {
+  .theme-toggle-knob,
+  select.input::picker-icon {
     animation: none !important;
     transition: none !important;
   }
