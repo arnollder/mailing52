@@ -391,7 +391,9 @@ export async function getSubscriberStats({ force = false } = {}) {
   try {
     await recordSnapshot(live)
   } catch (err) {
-    console.warn('[stats] snapshot write failed', err instanceof Error ? err.message : err)
+    const error = err instanceof Error ? err.message : String(err)
+    console.warn('[stats] snapshot write failed', error)
+    reportSnapshotFail(error)
   }
   let snapshots = []
   try {
@@ -419,6 +421,64 @@ function statsCronAllowed() {
   return false
 }
 
+function snapshotReasonLabel(reason) {
+  if (reason === 'startup') return 'старт'
+  if (reason === 'cron') return 'крон'
+  return String(reason || 'снимок')
+}
+
+function snapshotCountsText(row) {
+  return `TG ${row?.telegram ?? '—'} · MAX ${row?.max ?? '—'} · WA ${row?.whatsapp ?? '—'}`
+}
+
+const SNAPSHOT_FAIL_DEBOUNCE_MS = 10 * 60_000
+let lastSnapshotOkKey = ''
+let lastSnapshotFail = { ymd: '', error: '', at: 0, pushed: false }
+
+function snapshotOkLogKey(reason, row) {
+  return `${reason}|${row?.ymd || ''}|${row?.telegram ?? ''}|${row?.max ?? ''}|${row?.whatsapp ?? ''}`
+}
+
+function logSnapshotOk(reason, row) {
+  const key = snapshotOkLogKey(reason, row)
+  if (lastSnapshotOkKey === key) return
+  lastSnapshotOkKey = key
+  lastSnapshotFail = { ymd: '', error: '', at: 0, pushed: false }
+  appendAction({
+    actor: SYSTEM_ACTOR,
+    action: 'stats.snapshot',
+    outcome: 'ok',
+    message: `снимок статистики · ${snapshotReasonLabel(reason)} · ${snapshotCountsText(row)}`
+  }).catch(() => {})
+}
+
+function reportSnapshotFail(error) {
+  const ymd = moscowNow().ymd
+  const now = Date.now()
+  const same =
+    lastSnapshotFail.ymd === ymd &&
+    lastSnapshotFail.error === error &&
+    now - lastSnapshotFail.at < SNAPSHOT_FAIL_DEBOUNCE_MS
+  lastSnapshotOkKey = ''
+  if (same) return
+  const push = !(lastSnapshotFail.ymd === ymd && lastSnapshotFail.pushed)
+  lastSnapshotFail = { ymd, error, at: now, pushed: true }
+  appendAction({
+    actor: SYSTEM_ACTOR,
+    action: 'stats.snapshot',
+    outcome: 'fail',
+    message: 'снимок статистики не записался',
+    error
+  }).catch(() => {})
+  if (!push) return
+  notifyDev({
+    title: 'Статистика: снимок не записался',
+    body: redactLogText(error).slice(0, 180),
+    url: '/logs',
+    tag: `stats-snapshot-${ymd}`
+  }).catch(() => {})
+}
+
 export async function snapshotSubscribers(reason = 'manual') {
   try {
     const live = await collectLiveCounts({ force: true })
@@ -430,23 +490,12 @@ export async function snapshotSubscribers(reason = 'manual') {
       'max=', row.max ?? '—',
       'wa=', row.whatsapp ?? '—'
     )
+    logSnapshotOk(reason, row)
     return row
   } catch (err) {
     const error = err instanceof Error ? err.message : String(err)
     console.warn('[stats] snapshot failed', error)
-    appendAction({
-      actor: SYSTEM_ACTOR,
-      action: 'stats.snapshot',
-      outcome: 'fail',
-      message: 'снимок статистики не записался',
-      error
-    }).catch(() => {})
-    notifyDev({
-      title: 'Статистика: снимок не записался',
-      body: redactLogText(error).slice(0, 180),
-      url: '/logs',
-      tag: `stats-snapshot-${moscowNow().ymd}`
-    }).catch(() => {})
+    reportSnapshotFail(error)
     return null
   }
 }
