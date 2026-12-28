@@ -11,6 +11,7 @@ import {
   Menu,
   MessagesSquare,
   Radio,
+  ScrollText,
   X
 } from 'lucide-vue-next'
 import { useAuth } from '@/composables/useAuth'
@@ -56,7 +57,8 @@ const allItems = [
   { label: 'Единый Сайт', to: '/site', icon: MessagesSquare, roles: ['member', 'digital', 'site_admin', 'dev'] as const },
   { label: 'Срочное', to: '/urgent', icon: Megaphone, roles: ['member', 'digital', 'mailer', 'dev'] as const },
   { label: 'Каналы', to: '/channels', icon: Radio, roles: ['dev'] as const },
-  { label: 'Статистика', to: '/stats', icon: ChartPie, roles: ['digital', 'dev'] as const }
+  { label: 'Статистика', to: '/stats', icon: ChartPie, roles: ['digital', 'dev'] as const },
+  { label: 'Логи', to: '/logs', icon: ScrollText, roles: ['dev'] as const }
 ]
 
 const items = computed(() => {

@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url'
 import { moscowNow } from './schedule.mjs'
 import { getWaGroupInfo, skipConnect, waitUntilOpen } from './wa.mjs'
 import { readJsonFile, writeJsonFile, withLock } from './json-store.mjs'
+import { SYSTEM_ACTOR, appendAction, redactLogText } from './action-log.mjs'
+import { notifyDev } from './push.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -430,7 +432,21 @@ export async function snapshotSubscribers(reason = 'manual') {
     )
     return row
   } catch (err) {
-    console.warn('[stats] snapshot failed', err instanceof Error ? err.message : err)
+    const error = err instanceof Error ? err.message : String(err)
+    console.warn('[stats] snapshot failed', error)
+    appendAction({
+      actor: SYSTEM_ACTOR,
+      action: 'stats.snapshot',
+      outcome: 'fail',
+      message: 'снимок статистики не записался',
+      error
+    }).catch(() => {})
+    notifyDev({
+      title: 'Статистика: снимок не записался',
+      body: redactLogText(error).slice(0, 180),
+      url: '/logs',
+      tag: `stats-snapshot-${moscowNow().ymd}`
+    }).catch(() => {})
     return null
   }
 }

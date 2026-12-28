@@ -12,9 +12,11 @@ import { loadEnv } from './load-env.mjs'
 import {
   authRegistrySize,
   canMail,
+  extractBearer,
   publicPrincipal,
   requireAuth,
-  requireRole
+  requireRole,
+  resolveToken
 } from './auth.mjs'
 import {
   buildDigest,
@@ -59,9 +61,22 @@ import {
   notifySiteChatNewMessage,
   notifySiteChatReply,
   notifyUrgentStatus,
+  notifyDev,
   removePushSubscription,
   upsertPushSubscription
 } from './push.mjs'
+import {
+  SYSTEM_ACTOR,
+  actorFrom,
+  appendAction,
+  clientIp,
+  listActions,
+  redactLogText,
+  shortText,
+  shouldLogDeny,
+  shouldLogLogin,
+  summarizeSendResults
+} from './action-log.mjs'
 import { parseMultipart, parseMultipartFiles } from './multipart.mjs'
 import {
   addMessage as addSiteMessage,
@@ -98,6 +113,38 @@ function json(res, status, body) {
     'Content-Length': Buffer.byteLength(raw)
   })
   res.end(raw)
+}
+
+async function writeLog(entry) {
+  try {
+    return await appendAction(entry)
+  } catch (err) {
+    console.warn('[logs] write failed', err instanceof Error ? err.message : err)
+    return null
+  }
+}
+
+async function alertDevError({ title, body, tag, url = '/logs', dryRun = false }) {
+  if (dryRun) return
+  try {
+    const out = await notifyDev({
+      title,
+      body: redactLogText(body).slice(0, 180),
+      url,
+      tag: tag || 'dev-error'
+    })
+    if (!out?.skipped) {
+      console.log('[push] dev error', out?.sent ?? 0, 'sent,', out?.failed ?? 0, 'failed')
+    }
+  } catch (err) {
+    console.warn('[push] dev error notify', err instanceof Error ? err.message : err)
+  }
+}
+
+function sendOutcome(allOk, anyOk) {
+  if (allOk) return 'ok'
+  if (anyOk) return 'partial'
+  return 'fail'
 }
 
 function parseJsonBody(raw) {
@@ -470,7 +517,26 @@ const server = createServer(async (req, res) => {
 
   if (req.method === 'GET' && url.pathname === '/api/me') {
     const principal = requireAny(req, res)
-    if (!principal) return
+    if (!principal) {
+      if (shouldLogDeny(clientIp(req))) {
+        writeLog({
+          actor: { role: 'anon', orgId: '', label: 'аноним' },
+          action: 'auth.denied',
+          outcome: 'fail',
+          message: 'отказ во входе',
+          error: 'нужен токен входа'
+        }).catch(() => {})
+      }
+      return
+    }
+    if (shouldLogLogin(principal)) {
+      writeLog({
+        actor: actorFrom(principal),
+        action: 'auth.login',
+        outcome: 'ok',
+        message: 'вход'
+      }).catch(() => {})
+    }
     return json(res, 200, {
       ok: true,
       me: publicPrincipal(principal),
@@ -500,8 +566,21 @@ const server = createServer(async (req, res) => {
         role: principal.role,
         label: principal.label
       })
+      writeLog({
+        actor: actorFrom(principal),
+        action: 'push.subscribe',
+        outcome: 'ok',
+        message: 'включил пуш'
+      }).catch(() => {})
       return json(res, 200, { ok: true })
     } catch (err) {
+      writeLog({
+        actor: actorFrom(principal),
+        action: 'push.subscribe',
+        outcome: 'fail',
+        message: 'не удалось включить пуш',
+        error: err instanceof Error ? err.message : 'subscribe error'
+      }).catch(() => {})
       return json(res, err?.status || 400, {
         ok: false,
         error: err instanceof Error ? err.message : 'subscribe error'
@@ -517,11 +596,55 @@ const server = createServer(async (req, res) => {
       const body = parseJsonBody(raw)
       const endpoint = body.endpoint || body.subscription?.endpoint
       await removePushSubscription(endpoint, { orgId: principal.orgId, role: principal.role })
+      writeLog({
+        actor: actorFrom(principal),
+        action: 'push.unsubscribe',
+        outcome: 'ok',
+        message: 'выключил пуш'
+      }).catch(() => {})
       return json(res, 200, { ok: true })
     } catch (err) {
+      writeLog({
+        actor: actorFrom(principal),
+        action: 'push.unsubscribe',
+        outcome: 'fail',
+        message: 'не удалось выключить пуш',
+        error: err instanceof Error ? err.message : 'unsubscribe error'
+      }).catch(() => {})
       return json(res, err?.status || 400, {
         ok: false,
         error: err instanceof Error ? err.message : 'unsubscribe error'
+      })
+    }
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/logs') {
+    const principal = requireDev(req, res)
+    if (!principal) {
+      if (shouldLogDeny(`logs:${clientIp(req)}`)) {
+        const who = resolveToken(extractBearer(req))
+        writeLog({
+          actor: actorFrom(who),
+          action: 'logs.read',
+          outcome: 'fail',
+          message: 'нет доступа к журналу',
+          error: who ? 'недостаточно прав' : 'нужен токен входа'
+        }).catch(() => {})
+      }
+      return
+    }
+    try {
+      const data = listActions({
+        errors: url.searchParams.get('errors') === '1',
+        q: url.searchParams.get('q') || '',
+        who: url.searchParams.get('who') || '',
+        limit: url.searchParams.get('limit') || 200
+      })
+      return json(res, 200, { ok: true, ...data })
+    } catch (err) {
+      return json(res, 500, {
+        ok: false,
+        error: err instanceof Error ? err.message : 'logs error'
       })
     }
   }
@@ -744,6 +867,22 @@ const server = createServer(async (req, res) => {
       const anyOk = Object.values(results).some(r => r && r.ok)
       const allOk = channels.every(c => results[c]?.ok)
       await updateUrgentProposal(item.id, { sendResults: publicSendResults(results), status: anyOk ? 'sent' : 'failed' })
+      const outcome = sendOutcome(allOk, anyOk)
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'urgent.send',
+        outcome,
+        message: `срочное: ${shortText(text)} · ${summarizeSendResults(results)}`,
+        error: allOk ? null : (summarizeSendResults(results) || 'ошибка отправки')
+      })
+      if (!allOk) {
+        await alertDevError({
+          title: 'Срочное: не всё ушло',
+          body: summarizeSendResults(results) || 'ошибка отправки',
+          tag: `urgent-fail-${item.id}`,
+          url: '/urgent'
+        })
+      }
 
       return json(res, anyOk ? 200 : 502, {
         itemId: item.id,
@@ -752,6 +891,19 @@ const server = createServer(async (req, res) => {
         results: publicSendResults(results)
       })
     } catch (err) {
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'urgent.send',
+        outcome: 'fail',
+        message: 'срочное не отправилось',
+        error: err instanceof Error ? err.message : 'server error'
+      })
+      await alertDevError({
+        title: 'Срочное: ошибка отправки',
+        body: err instanceof Error ? err.message : 'server error',
+        tag: 'urgent-fail',
+        url: '/urgent'
+      })
       return json(res, err?.status || 500, {
         ok: false,
         error: err instanceof Error ? err.message : 'server error'
@@ -788,12 +940,49 @@ const server = createServer(async (req, res) => {
           status: anyOk ? 'sent' : 'failed'
         })
         notifyUrgentStatus(item, anyOk ? 'отправлено' : 'ошибка отправки').catch(() => {})
+        const outcome = sendOutcome(allOk, anyOk)
+        await writeLog({
+          actor: actorFrom(principal),
+          action: 'urgent.approve',
+          outcome,
+          message: `одобрил срочное · ${summarizeSendResults(results)}`,
+          error: allOk ? null : (summarizeSendResults(results) || 'ошибка отправки')
+        })
+        if (anyOk && !allOk) {
+          await alertDevError({
+            title: 'Срочное: не всё ушло',
+            body: summarizeSendResults(results) || 'ошибка отправки',
+            tag: `urgent-fail-${id}`,
+            url: '/urgent'
+          })
+        }
         return json(res, anyOk ? 200 : 502, { ok: anyOk, allOk, item, results: publicSendResults(results) })
       }
 
       notifyUrgentStatus(item, 'отклонено').catch(() => {})
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'urgent.reject',
+        outcome: 'ok',
+        message: 'отклонил срочное'
+      })
       return json(res, 200, { ok: true, item })
     } catch (err) {
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'urgent.moderate',
+        outcome: 'fail',
+        message: 'модерация срочного не прошла',
+        error: err instanceof Error ? err.message : 'urgent moderate error'
+      })
+      if ((err?.status || 500) >= 500) {
+        await alertDevError({
+          title: 'Срочное: модерация упала',
+          body: err instanceof Error ? err.message : 'urgent moderate error',
+          tag: `urgent-moderate-${id}`,
+          url: '/urgent'
+        })
+      }
       return json(res, err?.status || 500, {
         ok: false,
         error: err instanceof Error ? err.message : 'urgent moderate error'
@@ -860,8 +1049,10 @@ const server = createServer(async (req, res) => {
 
   // Принудительная отправка morning pack (медитация + расписание)
   if (req.method === 'POST' && url.pathname === '/api/schedule/send') {
-    if (!requireMail(req, res)) return
+    const principal = requireMail(req, res)
+    if (!principal) return
     let trigger = 'manual'
+    let dryRun = process.env.SCHEDULE_DRY_RUN === '1'
     try {
       const raw = await readBody(req)
       const body = parseJsonBody(raw)
@@ -871,7 +1062,7 @@ const server = createServer(async (req, res) => {
       if (!channels.length) {
         return json(res, 400, { ok: false, error: 'Не выбран канал' })
       }
-      const dryRun = body.dryRun === true || process.env.SCHEDULE_DRY_RUN === '1'
+      dryRun = body.dryRun === true || process.env.SCHEDULE_DRY_RUN === '1'
       trigger = body.trigger === 'cron' ? 'cron' : 'manual'
       const out = await withMorningPackLock(() => sendMorningPack({
         sendFn: dispatchChannels,
@@ -881,6 +1072,14 @@ const server = createServer(async (req, res) => {
       }))
       if (!out.dryRun && out.ok) markCronDayDone(moscowNow().ymd)
       await alertMorningPackFailure(out)
+      const outcome = sendOutcome(Boolean(out.allOk), Boolean(out.ok))
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'schedule.send',
+        outcome: out.dryRun && outcome === 'ok' ? 'ok' : outcome,
+        message: `${out.dryRun ? 'dry-run · ' : ''}${trigger === 'manual' ? 'ручная' : trigger} отправка утра · ${summarizeSendResults(out.results) || out.error || ''}`,
+        error: out.allOk ? null : (summarizeSendResults(out.results) || out.error || 'ошибка отправки')
+      })
       return json(res, out.ok ? 200 : 502, {
         ...out,
         results: publicSendResults(out.results),
@@ -889,7 +1088,14 @@ const server = createServer(async (req, res) => {
     } catch (err) {
       const error = err instanceof Error ? err.message : 'schedule send error'
       recordScheduleLaunchFailure({ error, trigger })
-      await alertMorningPackFailure({ allOk: false, error, dryRun: process.env.SCHEDULE_DRY_RUN === '1' })
+      await alertMorningPackFailure({ allOk: false, error, dryRun })
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'schedule.send',
+        outcome: 'fail',
+        message: 'ошибка запуска утра',
+        error
+      })
       return json(res, 500, {
         ok: false,
         error,
@@ -956,9 +1162,22 @@ const server = createServer(async (req, res) => {
       if (flyer.status === 'pending') {
         notifyNewFlyerProposal(flyer).catch(() => {})
       }
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'flyer.create',
+        outcome: 'ok',
+        message: `создал флаер: ${shortText(flyer.title || '')}`
+      })
       return json(res, 201, { ok: true, flyer })
     } catch (err) {
       const status = err?.status || 400
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'flyer.create',
+        outcome: 'fail',
+        message: 'не удалось создать флаер',
+        error: err instanceof Error ? err.message : 'flyer create error'
+      })
       return json(res, status, {
         ok: false,
         error: err instanceof Error ? err.message : 'flyer create error'
@@ -983,8 +1202,21 @@ const server = createServer(async (req, res) => {
         flyer,
         flyerModMatch[2] === 'approve' ? 'одобрен' : 'отклонён'
       ).catch(() => {})
+      await writeLog({
+        actor: actorFrom(principal),
+        action: flyerModMatch[2] === 'approve' ? 'flyer.approve' : 'flyer.reject',
+        outcome: 'ok',
+        message: `${flyerModMatch[2] === 'approve' ? 'одобрил' : 'отклонил'} флаер: ${shortText(flyer.title || '')}`
+      })
       return json(res, 200, { ok: true, flyer })
     } catch (err) {
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'flyer.moderate',
+        outcome: 'fail',
+        message: 'модерация флаера не прошла',
+        error: err instanceof Error ? err.message : 'flyer moderate error'
+      })
       return json(res, err?.status || 500, {
         ok: false,
         error: err instanceof Error ? err.message : 'flyer moderate error'
@@ -994,7 +1226,8 @@ const server = createServer(async (req, res) => {
 
   const flyerSendMatch = url.pathname.match(/^\/api\/flyers\/([^/]+)\/send$/)
   if (req.method === 'POST' && flyerSendMatch) {
-    if (!requireMail(req, res)) return
+    const principal = requireMail(req, res)
+    if (!principal) return
     try {
       const out = await sendFlyerById(
         flyerSendMatch[1],
@@ -1005,8 +1238,37 @@ const server = createServer(async (req, res) => {
       if (out.flyer) {
         notifyFlyerStatus(out.flyer, out.ok ? 'отправлен' : 'ошибка отправки').catch(() => {})
       }
+      const outcome = sendOutcome(Boolean(out.allOk), Boolean(out.ok))
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'flyer.send',
+        outcome,
+        message: `${out.dryRun ? 'dry-run · ' : ''}отправил флаер: ${shortText(out.flyer?.title || flyerSendMatch[1])} · ${summarizeSendResults(out.results)}`,
+        error: out.allOk ? null : (summarizeSendResults(out.results) || 'ошибка отправки')
+      })
+      if (!out.dryRun && out.ok && !out.allOk) {
+        await alertDevError({
+          title: 'Флаер: не всё ушло',
+          body: `${shortText(out.flyer?.title || '')} · ${summarizeSendResults(out.results) || 'ошибка отправки'}`,
+          tag: `flyer-fail-${flyerSendMatch[1]}`,
+          url: '/flyers'
+        })
+      }
       return json(res, out.ok ? 200 : 502, { ...out, results: publicSendResults(out.results) })
     } catch (err) {
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'flyer.send',
+        outcome: 'fail',
+        message: 'ошибка отправки флаера',
+        error: err instanceof Error ? err.message : 'flyer send error'
+      })
+      await alertDevError({
+        title: 'Флаер: ошибка отправки',
+        body: err instanceof Error ? err.message : 'flyer send error',
+        tag: `flyer-fail-${flyerSendMatch[1]}`,
+        url: '/flyers'
+      })
       return json(res, err?.status || 500, {
         ok: false,
         error: err instanceof Error ? err.message : 'flyer send error'
@@ -1060,9 +1322,22 @@ const server = createServer(async (req, res) => {
         if (flyer.status === 'pending' && existing.status === 'rejected') {
           notifyNewFlyerProposal(flyer).catch(() => {})
         }
+        await writeLog({
+          actor: actorFrom(principal),
+          action: 'flyer.update',
+          outcome: 'ok',
+          message: `правил флаер: ${shortText(flyer.title || id)}`
+        })
         return json(res, 200, { ok: true, flyer })
       } catch (err) {
         const status = err?.status || 400
+        await writeLog({
+          actor: actorFrom(principal),
+          action: 'flyer.update',
+          outcome: 'fail',
+          message: 'не удалось править флаер',
+          error: err instanceof Error ? err.message : 'flyer update error'
+        })
         return json(res, status, {
           ok: false,
           error: err instanceof Error ? err.message : 'flyer update error'
@@ -1086,13 +1361,33 @@ const server = createServer(async (req, res) => {
           return json(res, 403, { ok: false, error: 'hard delete только Digital и разработчик' })
         }
         const ok = await deleteFlyer(id)
+        await writeLog({
+          actor: actorFrom(principal),
+          action: 'flyer.delete',
+          outcome: ok ? 'ok' : 'fail',
+          message: ok ? `удалил флаер: ${shortText(existing.title || id)}` : 'флаер не найден',
+          error: ok ? null : 'не найден'
+        })
         return json(res, ok ? 200 : 404, { ok })
       }
       try {
         const flyer = await cancelFlyer(id)
         if (!flyer) return json(res, 404, { ok: false, error: 'не найден' })
+        await writeLog({
+          actor: actorFrom(principal),
+          action: 'flyer.cancel',
+          outcome: 'ok',
+          message: `отменил флаер: ${shortText(flyer.title || id)}`
+        })
         return json(res, 200, { ok: true, flyer })
       } catch (err) {
+        await writeLog({
+          actor: actorFrom(principal),
+          action: 'flyer.cancel',
+          outcome: 'fail',
+          message: 'не удалось отменить флаер',
+          error: err instanceof Error ? err.message : 'flyer cancel error'
+        })
         return json(res, err?.status || 400, {
           ok: false,
           error: err instanceof Error ? err.message : 'flyer cancel error'
@@ -1119,6 +1414,12 @@ const server = createServer(async (req, res) => {
       return json(res, 403, { ok: false, error: 'чат создаёт только участник' })
     }
     const thread = await ensureThread({ orgId: principal.orgId, orgLabel: principal.label })
+    await writeLog({
+      actor: actorFrom(principal),
+      action: 'site.thread',
+      outcome: 'ok',
+      message: 'открыл чат с админом сайта'
+    })
     return json(res, 200, { ok: true, thread })
   }
 
@@ -1136,8 +1437,21 @@ const server = createServer(async (req, res) => {
       if (!message) return json(res, 404, { ok: false, error: 'сообщение не найдено' })
       const thread = getThread(message.threadId)
       if (thread) notifySiteChatDone(thread, message).catch(() => {})
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'site.done',
+        outcome: 'ok',
+        message: message.done ? 'отметил сообщение выполненным' : 'снял отметку выполнения'
+      })
       return json(res, 200, { ok: true, message })
     } catch (err) {
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'site.done',
+        outcome: 'fail',
+        message: 'не удалось отметить сообщение',
+        error: err instanceof Error ? err.message : 'done error'
+      })
       return json(res, err?.status || 400, {
         ok: false,
         error: err instanceof Error ? err.message : 'done error'
@@ -1160,8 +1474,21 @@ const server = createServer(async (req, res) => {
       if (!message) return json(res, 404, { ok: false, error: 'сообщение не найдено' })
       const thread = getThread(message.threadId)
       if (thread) notifySiteChatRejected(thread, message).catch(() => {})
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'site.reject',
+        outcome: 'ok',
+        message: message.rejected ? 'отклонил сообщение' : 'снял отклонение'
+      })
       return json(res, 200, { ok: true, message })
     } catch (err) {
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'site.reject',
+        outcome: 'fail',
+        message: 'не удалось отклонить сообщение',
+        error: err instanceof Error ? err.message : 'reject error'
+      })
       return json(res, err?.status || 400, {
         ok: false,
         error: err instanceof Error ? err.message : 'reject error'
@@ -1177,8 +1504,21 @@ const server = createServer(async (req, res) => {
       const raw = await readBody(req)
       const body = parseJsonBody(raw)
       const result = await deleteSiteMessage(siteDeleteMatch[1], principal, body?.scope)
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'site.delete',
+        outcome: 'ok',
+        message: body?.scope === 'all' ? 'удалил сообщение у всех' : 'удалил сообщение у себя'
+      })
       return json(res, 200, { ok: true, ...result })
     } catch (err) {
+      await writeLog({
+        actor: actorFrom(principal),
+        action: 'site.delete',
+        outcome: 'fail',
+        message: 'не удалось удалить сообщение',
+        error: err instanceof Error ? err.message : 'delete error'
+      })
       return json(res, err?.status || 400, {
         ok: false,
         error: err instanceof Error ? err.message : 'delete error'
@@ -1275,8 +1615,23 @@ const server = createServer(async (req, res) => {
           notifySiteChatReply(thread, message).catch(() => {})
         }
 
+        await writeLog({
+          actor: actorFrom(principal),
+          action: 'site.message',
+          outcome: 'ok',
+          message: files.length
+            ? `написал в чат сайта · ${files.length} фото`
+            : `написал в чат сайта · ${shortText(text, 60) || 'без текста'}`
+        })
         return json(res, 201, { ok: true, message, thread: getThread(thread.id) })
       } catch (err) {
+        await writeLog({
+          actor: actorFrom(principal),
+          action: 'site.message',
+          outcome: 'fail',
+          message: 'не удалось отправить сообщение в чат',
+          error: err instanceof Error ? err.message : 'message error'
+        })
         return json(res, err?.status || 400, {
           ok: false,
           error: err instanceof Error ? err.message : 'message error'
@@ -1289,6 +1644,21 @@ const server = createServer(async (req, res) => {
   } catch (err) {
     if (res.headersSent) return
     const status = err?.status || 500
+    writeLog({
+      actor: SYSTEM_ACTOR,
+      action: 'api.error',
+      outcome: 'fail',
+      message: 'необработанная ошибка API',
+      error: err instanceof Error ? err.message : 'server error'
+    }).catch(() => {})
+    if (status >= 500) {
+      alertDevError({
+        title: 'API: ошибка сервера',
+        body: err instanceof Error ? err.message : 'server error',
+        tag: 'api-500',
+        url: '/logs'
+      }).catch(() => {})
+    }
     json(res, status, {
       ok: false,
       error: err instanceof Error ? err.message : 'server error'
@@ -1319,6 +1689,14 @@ server.listen(PORT, HOST, () => {
         trigger
       }))
       await alertMorningPackFailure(out)
+      const outcome = sendOutcome(Boolean(out.allOk), Boolean(out.ok))
+      await writeLog({
+        actor: SYSTEM_ACTOR,
+        action: 'schedule.cron',
+        outcome: out.dryRun && outcome === 'ok' ? 'ok' : outcome,
+        message: `${out.dryRun ? 'dry-run · ' : ''}утро ${trigger} · ${summarizeSendResults(out.results) || out.error || ''}`,
+        error: out.allOk ? null : (summarizeSendResults(out.results) || out.error || 'ошибка отправки')
+      })
       console.log(
         `[schedule] ${trigger} done`,
         out.allOk ? 'allOk' : out.ok ? 'partial' : 'fail',
@@ -1329,13 +1707,54 @@ server.listen(PORT, HOST, () => {
       const error = err instanceof Error ? err.message : String(err)
       await alertMorningPackFailure({ allOk: false, error })
       recordScheduleLaunchFailure({ error, trigger })
+      await writeLog({
+        actor: SYSTEM_ACTOR,
+        action: 'schedule.cron',
+        outcome: 'fail',
+        message: 'ошибка запуска утра',
+        error
+      })
       console.warn('[schedule] pack failed', error)
     }
     try {
       const fly = await processFlyerWindows(dispatchFlyerMessage)
       console.log(`[flyers] ${trigger} windows`, fly.count, fly.dryRun ? 'dry-run' : '')
+      for (const item of fly.results || []) {
+        const outcome = item.error
+          ? 'fail'
+          : sendOutcome(Boolean(item.allOk), Boolean(item.ok))
+        await writeLog({
+          actor: SYSTEM_ACTOR,
+          action: 'flyer.window',
+          outcome: fly.dryRun && outcome === 'ok' ? 'ok' : outcome,
+          message: `${fly.dryRun ? 'dry-run · ' : ''}окно ${item.window}: ${shortText(item.title || item.id)} · ${summarizeSendResults(item.results) || item.error || ''}`,
+          error: outcome === 'ok' ? null : (summarizeSendResults(item.results) || item.error || 'ошибка отправки')
+        })
+        if (!fly.dryRun && outcome !== 'ok') {
+          await alertDevError({
+            title: 'Флаер: окно не всё ушло',
+            body: `${shortText(item.title || item.id)} · ${summarizeSendResults(item.results) || item.error || 'ошибка'}`,
+            tag: `flyer-window-${item.id}-${item.window}`,
+            url: '/flyers'
+          })
+        }
+      }
     } catch (err) {
-      console.warn('[flyers] windows failed', err instanceof Error ? err.message : err)
+      const error = err instanceof Error ? err.message : String(err)
+      await writeLog({
+        actor: SYSTEM_ACTOR,
+        action: 'flyer.window',
+        outcome: 'fail',
+        message: 'автоокна флаеров упали',
+        error
+      })
+      await alertDevError({
+        title: 'Флаеры: окна не отработали',
+        body: error,
+        tag: `flyer-windows-${moscowNow().ymd}`,
+        url: '/flyers'
+      })
+      console.warn('[flyers] windows failed', error)
     }
     try {
       const purge = await purgeExpiredFlyerImages()

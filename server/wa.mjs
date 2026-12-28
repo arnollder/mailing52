@@ -18,6 +18,18 @@ import makeWASocket, {
 import { Boom } from '@hapi/boom'
 import pino from 'pino'
 import qrcode from 'qrcode-terminal'
+import { SYSTEM_ACTOR, appendAction, redactLogText } from './action-log.mjs'
+import { notifyDev } from './push.mjs'
+
+const WA_LOG_DEBOUNCE_MS = 10 * 60_000
+const waLogSeen = { connected: 0, closed: 0 }
+
+function shouldLogWa(kind) {
+  const now = Date.now()
+  if (now - (waLogSeen[kind] || 0) < WA_LOG_DEBOUNCE_MS) return false
+  waLogSeen[kind] = now
+  return true
+}
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -219,6 +231,14 @@ async function startWa() {
       lastQr = null
       lastError = null
       console.log('[wa] connected')
+      if (shouldLogWa('connected')) {
+        appendAction({
+          actor: SYSTEM_ACTOR,
+          action: 'wa.connected',
+          outcome: 'ok',
+          message: 'WhatsApp подключён'
+        }).catch(() => {})
+      }
       const jid = process.env.WA_GROUP_JID
       if (jid && sock) {
         sock.groupMetadata(jid)
@@ -237,6 +257,23 @@ async function startWa() {
         ? lastDisconnect.error.message
         : `close:${code ?? 'unknown'}`
       console.warn('[wa] closed', lastError, loggedOut ? `(logged out — удали ${authDir()} и снова QR)` : '')
+      if (loggedOut || shouldLogWa('closed')) {
+        appendAction({
+          actor: SYSTEM_ACTOR,
+          action: loggedOut ? 'wa.logged_out' : 'wa.closed',
+          outcome: loggedOut ? 'fail' : 'ok',
+          message: loggedOut ? 'WhatsApp разлогинен' : 'WhatsApp отключился',
+          error: lastError
+        }).catch(() => {})
+      }
+      if (loggedOut) {
+        notifyDev({
+          title: 'WhatsApp разлогинен',
+          body: 'Сессия слетела, нужен новый QR',
+          url: '/channels',
+          tag: 'wa-logged-out'
+        }).catch(() => {})
+      }
 
       sock = null
       if (!loggedOut && !skipConnect()) {
@@ -244,6 +281,19 @@ async function startWa() {
           ensureWa().catch((err) => {
             lastError = err instanceof Error ? err.message : String(err)
             console.error('[wa] reconnect failed', lastError)
+            appendAction({
+              actor: SYSTEM_ACTOR,
+              action: 'wa.reconnect',
+              outcome: 'fail',
+              message: 'WhatsApp не переподключился',
+              error: lastError
+            }).catch(() => {})
+            notifyDev({
+              title: 'WhatsApp не переподключился',
+              body: redactLogText(lastError || 'ошибка reconnect').slice(0, 180),
+              url: '/channels',
+              tag: 'wa-reconnect-fail'
+            }).catch(() => {})
           })
         }, 2500)
       }

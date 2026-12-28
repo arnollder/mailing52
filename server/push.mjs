@@ -150,6 +150,11 @@ export async function notifyDigital(payload) {
   return sendTo(withDev(listByRoles(['digital', 'operator'])), payload)
 }
 
+/** Только мастер разработчика. */
+export async function notifyDev(payload) {
+  return sendTo(listByRoles(['dev']), payload)
+}
+
 const PACK_CHANNEL_LABEL = {
   telegram: 'Telegram',
   max: 'MAX',
