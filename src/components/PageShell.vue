@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { inject, onMounted, onUnmounted, ref, type Ref } from 'vue'
+import { inject, onMounted, onUnmounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { LogOut, Menu } from 'lucide-vue-next'
 import InstallAppButton from '@/components/InstallAppButton.vue'
@@ -18,8 +18,6 @@ withDefaults(defineProps<{
 })
 
 const openSidebar = inject<() => void>('openSidebar', () => {})
-const expandSidebar = inject<() => void>('expandSidebar', () => {})
-const sidebarCollapsed = inject<Ref<boolean>>('sidebarCollapsed', ref(false))
 const router = useRouter()
 const { me, logout } = useAuth()
 const { visible: installVisible } = usePwaInstall()
@@ -27,41 +25,21 @@ const { visible: pushVisible, init: initPush, disable: disablePush } = usePushNo
 const isMobileBar = ref(
   typeof window !== 'undefined' && window.matchMedia('(max-width: 639px)').matches
 )
-const isDesktop = ref(
-  typeof window !== 'undefined' && window.matchMedia('(min-width: 1024px)').matches
-)
 let mobileMq: MediaQueryList | null = null
-let desktopMq: MediaQueryList | null = null
 
 function syncMobileBar() {
   isMobileBar.value = Boolean(mobileMq && !mobileMq.matches)
 }
 
-function syncDesktop() {
-  isDesktop.value = Boolean(desktopMq?.matches)
-}
-
-function onMenuClick() {
-  if (isDesktop.value && sidebarCollapsed.value) {
-    expandSidebar()
-    return
-  }
-  openSidebar()
-}
-
 onMounted(() => {
   mobileMq = window.matchMedia('(min-width: 640px)')
-  desktopMq = window.matchMedia('(min-width: 1024px)')
   syncMobileBar()
-  syncDesktop()
   mobileMq.addEventListener('change', syncMobileBar)
-  desktopMq.addEventListener('change', syncDesktop)
   initPush()
 })
 
 onUnmounted(() => {
   mobileMq?.removeEventListener('change', syncMobileBar)
-  desktopMq?.removeEventListener('change', syncDesktop)
 })
 
 async function onLogout() {
@@ -74,13 +52,13 @@ async function onLogout() {
 <template>
   <div class="flex h-full min-h-0 min-w-0 flex-1 flex-col">
     <header class="flex h-14 shrink-0 items-center gap-2 border-b border-[var(--desk-line)] bg-[var(--desk-elevated)]/80 px-3 backdrop-blur-md sm:gap-3 sm:px-5">
-      <div :class="sidebarCollapsed ? '' : 'lg:hidden'">
+      <div class="lg:hidden">
         <button
           type="button"
           class="btn btn-ghost btn-sm"
           aria-label="Открыть меню"
           title="Открыть меню"
-          @click="onMenuClick"
+          @click="openSidebar"
         >
           <Menu class="size-4" />
         </button>
