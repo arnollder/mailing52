@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@hapi/boom": "^10.0.1",
-    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "@whiskeysockets/baileys": "7.3.1",
     "busboy": "^1.6.0",
     "lucide-vue-next": "^0.563.0",
     "pino": "^10.4.0",

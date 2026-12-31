@@ -196,7 +196,8 @@ async function startWa() {
     markOnlineOnConnect: false,
     getMessage: async (key) => {
       const id = key?.id
-      if (!id) return undefined
+      // 7.2+: отдаём только исходящие — стор только sendMessage
+      if (!id || key?.fromMe === false) return undefined
       return msgStore.get(id) || undefined
     },
     cachedGroupMetadata: async (jid) => cachedGroup(jid, GROUP_META_TTL_MS * 10) || undefined
