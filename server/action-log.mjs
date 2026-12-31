@@ -165,9 +165,31 @@ export function shouldLogDeny(ip) {
   return true
 }
 
+function isTrustedProxy(addr) {
+  const ip = String(addr || '')
+  return ip === '127.0.0.1'
+    || ip === '::1'
+    || ip === '::ffff:127.0.0.1'
+    || ip.startsWith('10.')
+    || ip.startsWith('192.168.')
+    || /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip)
+    || ip.startsWith('::ffff:10.')
+    || ip.startsWith('::ffff:192.168.')
+    || /^::ffff:172\.(1[6-9]|2\d|3[0-1])\./.test(ip)
+}
+
 export function clientIp(req) {
-  const fwd = String(req?.headers?.['x-forwarded-for'] || '').split(',')[0].trim()
-  return fwd || req?.socket?.remoteAddress || 'unknown'
+  const remote = req?.socket?.remoteAddress || ''
+  if (isTrustedProxy(remote)) {
+    const real = String(req?.headers?.['x-real-ip'] || '').trim()
+    if (real) return real
+    const parts = String(req?.headers?.['x-forwarded-for'] || '')
+      .split(',')
+      .map(s => s.trim())
+      .filter(Boolean)
+    if (parts.length) return parts[parts.length - 1]
+  }
+  return remote || 'unknown'
 }
 
 const CHANNEL_LABEL = { telegram: 'Telegram', max: 'MAX', whatsapp: 'WhatsApp' }

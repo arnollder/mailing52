@@ -3,6 +3,8 @@
  * Роли: member | digital | mailer | site_admin | dev
  * Источник: MAILING_TOKEN_<ORGID>=... или MAILING_TOKENS_JSON.
  */
+import { timingSafeEqual } from 'node:crypto'
+
 /** @typedef {'member'|'digital'|'mailer'|'site_admin'|'dev'} AuthRole */
 /** @typedef {'group'|'committee'|'staff'} OrgType */
 /** @typedef {{ token: string, role: AuthRole, orgType: OrgType, orgId: string, label: string }} AuthPrincipal */
@@ -127,10 +129,24 @@ export function publicPrincipal(p) {
   }
 }
 
+function tokenEquals(left, right) {
+  const a = Buffer.from(String(left))
+  const b = Buffer.from(String(right))
+  if (a.length !== b.length) {
+    timingSafeEqual(a, a)
+    return false
+  }
+  return timingSafeEqual(a, b)
+}
+
 export function resolveToken(raw) {
   const token = String(raw || '').trim()
   if (!token) return null
-  return getAuthRegistry().get(token) || null
+  let found = null
+  for (const [known, principal] of getAuthRegistry()) {
+    if (tokenEquals(known, token)) found = principal
+  }
+  return found
 }
 
 export function extractBearer(req) {

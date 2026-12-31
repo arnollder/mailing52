@@ -10,7 +10,6 @@ import { fileURLToPath } from 'node:url'
 import QRCode from 'qrcode'
 import { loadEnv } from './load-env.mjs'
 import {
-  authRegistrySize,
   canMail,
   extractBearer,
   publicPrincipal,
@@ -96,6 +95,9 @@ import { ensureWa, getWaGroupInfo, getWaQr, getWaStatus, sendWaImage, sendWaText
 import { publicSendResults } from './public-results.mjs'
 import { withOrgPrefix } from './org-prefix.mjs'
 import { getSubscriberStats, startStatsCron } from './stats.mjs'
+import { LOGIN_LIMIT, SEND_LIMIT, URGENT_LIMIT, clearHits, hit, tooMany } from './rate-limit.mjs'
+import { applySecurityHeaders, assertMaxUploadUrl } from './http-safe.mjs'
+import { imageContentType } from './image-guard.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -108,10 +110,10 @@ const MAX_API = 'https://platform-api2.max.ru'
 
 function json(res, status, body) {
   const raw = JSON.stringify(body)
-  res.writeHead(status, {
+  res.writeHead(status, applySecurityHeaders({
     'Content-Type': 'application/json; charset=utf-8',
     'Content-Length': Buffer.byteLength(raw)
-  })
+  }))
   res.end(raw)
 }
 
@@ -169,8 +171,7 @@ function readBody(req) {
     req.on('data', (c) => {
       size += c.length
       if (size > 64_000) {
-        reject(new Error('body too large'))
-        req.destroy()
+        reject(Object.assign(new Error('слишком большой запрос'), { status: 413 }))
         return
       }
       chunks.push(c)
@@ -353,8 +354,9 @@ async function uploadMaxImage(imagePath) {
   const name = `flyer${extname(imagePath) || '.jpg'}`
   const fd = new FormData()
   fd.append('data', new Blob([buf]), name)
-  const up = await fetch(initBody.url, {
+  const up = await fetch(assertMaxUploadUrl(initBody.url), {
     method: 'POST',
+    redirect: 'error',
     headers: { Authorization: token },
     body: fd
   })
@@ -500,25 +502,19 @@ const server = createServer(async (req, res) => {
   const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`)
 
   if (req.method === 'GET' && url.pathname === '/api/health') {
-    const wa = getWaStatus()
-    return json(res, 200, {
-      ok: true,
-      authConfigured: authRegistrySize() > 0,
-      pushConfigured: isWebPushConfigured(),
-      max: Boolean(process.env.MAX_BOT_TOKEN && process.env.MAX_CHAT_ID),
-      telegram: Boolean(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID),
-      whatsapp: {
-        configured: wa.hasGroupJid,
-        status: wa.status,
-        open: wa.open
-      }
-    })
+    return json(res, 200, { ok: true })
   }
 
   if (req.method === 'GET' && url.pathname === '/api/me') {
+    const ip = clientIp(req)
+    const offered = extractBearer(req)
+    if (offered && !resolveToken(offered) && tooMany(`login:${ip}`, LOGIN_LIMIT)) {
+      return json(res, 429, { ok: false, error: 'слишком много попыток, подожди немного' })
+    }
     const principal = requireAny(req, res)
     if (!principal) {
-      if (shouldLogDeny(clientIp(req))) {
+      if (offered) hit(`login:${ip}`, LOGIN_LIMIT)
+      if (shouldLogDeny(ip)) {
         writeLog({
           actor: { role: 'anon', orgId: '', label: 'аноним' },
           action: 'auth.denied',
@@ -529,6 +525,7 @@ const server = createServer(async (req, res) => {
       }
       return
     }
+    clearHits(`login:${ip}`)
     if (shouldLogLogin(principal)) {
       writeLog({
         actor: actorFrom(principal),
@@ -784,14 +781,14 @@ const server = createServer(async (req, res) => {
     if (st.open) {
       const html = `<!doctype html><meta charset="utf-8"><title>WA</title>
         <body style="font:16px system-ui;padding:2rem"><p>WhatsApp уже подключён.</p></body>`
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.writeHead(200, applySecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8' }))
       return res.end(html)
     }
     if (!qr) {
       const html = `<!doctype html><meta charset="utf-8"><meta http-equiv="refresh" content="2">
         <title>WA QR</title><body style="font:16px system-ui;padding:2rem">
         <p>Ждём QR… статус: <b>${st.status}</b>. Страница обновится сама.</p></body>`
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+      res.writeHead(200, applySecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8' }))
       return res.end(html)
     }
     const img = await QRCode.toDataURL(qr, {
@@ -808,7 +805,7 @@ const server = createServer(async (req, res) => {
           <p style="opacity:.7;margin-top:1rem">Обновляется раз в 15с · ${st.status}</p>
         </div>
       </body>`
-    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' })
+    res.writeHead(200, applySecurityHeaders({ 'Content-Type': 'text/html; charset=utf-8' }))
     return res.end(html)
   }
 
@@ -841,6 +838,9 @@ const server = createServer(async (req, res) => {
       }
       if (!channels.length) {
         return json(res, 400, { ok: false, error: 'Не выбран канал' })
+      }
+      if (hit(`urgent:${principal.orgId}`, URGENT_LIMIT)) {
+        return json(res, 429, { ok: false, error: 'слишком много срочных, подожди немного' })
       }
 
       const outgoing = withOrgPrefix(text, principal.label)
@@ -1051,6 +1051,9 @@ const server = createServer(async (req, res) => {
   if (req.method === 'POST' && url.pathname === '/api/schedule/send') {
     const principal = requireMail(req, res)
     if (!principal) return
+    if (hit(`schedule:${principal.orgId}`, SEND_LIMIT)) {
+      return json(res, 429, { ok: false, error: 'слишком много отправок, подожди немного' })
+    }
     let trigger = 'manual'
     let dryRun = process.env.SCHEDULE_DRY_RUN === '1'
     try {
@@ -1130,13 +1133,11 @@ const server = createServer(async (req, res) => {
       return json(res, 404, { ok: false, error: 'нет картинки' })
     }
     const buf = readFileSync(path)
-    const ext = extname(path).toLowerCase()
-    const type = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : ext === '.gif' ? 'image/gif' : 'image/jpeg'
-    res.writeHead(200, {
-      'Content-Type': type,
+    res.writeHead(200, applySecurityHeaders({
+      'Content-Type': imageContentType(path, buf),
       'Content-Length': buf.length,
       'Cache-Control': 'private, no-store'
-    })
+    }))
     return res.end(buf)
   }
 
@@ -1228,6 +1229,9 @@ const server = createServer(async (req, res) => {
   if (req.method === 'POST' && flyerSendMatch) {
     const principal = requireMail(req, res)
     if (!principal) return
+    if (hit(`flyer-send:${principal.orgId}`, SEND_LIMIT)) {
+      return json(res, 429, { ok: false, error: 'слишком много отправок, подожди немного' })
+    }
     try {
       const out = await sendFlyerById(
         flyerSendMatch[1],
@@ -1540,19 +1544,11 @@ const server = createServer(async (req, res) => {
     const path = resolveChatFilePath(siteFileMatch[1], siteFileMatch[2])
     if (!path) return json(res, 404, { ok: false, error: 'файл не найден' })
     const buf = readFileSync(path)
-    const ext = extname(path).toLowerCase()
-    const type = ext === '.png'
-      ? 'image/png'
-      : ext === '.webp'
-        ? 'image/webp'
-        : ext === '.gif'
-          ? 'image/gif'
-          : 'image/jpeg'
-    res.writeHead(200, {
-      'Content-Type': type,
+    res.writeHead(200, applySecurityHeaders({
+      'Content-Type': imageContentType(path, buf),
       'Content-Length': buf.length,
       'Cache-Control': 'private, no-store'
-    })
+    }))
     return res.end(buf)
   }
 
@@ -1661,7 +1657,7 @@ const server = createServer(async (req, res) => {
     }
     json(res, status, {
       ok: false,
-      error: err instanceof Error ? err.message : 'server error'
+      error: redactLogText(err instanceof Error ? err.message : 'server error')
     })
   }
 })

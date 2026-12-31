@@ -5,11 +5,12 @@ import { randomUUID } from 'node:crypto'
 import {
   mkdirSync, writeFileSync, existsSync, readdirSync, rmSync
 } from 'node:fs'
-import { resolve, dirname, extname, join } from 'node:path'
+import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { moscowNow } from './schedule.mjs'
 import { readJsonFile, writeJsonFile, withLock } from './json-store.mjs'
 import { publicFlyerSendResults } from './public-results.mjs'
+import { assertImage } from './image-guard.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
@@ -17,7 +18,6 @@ const DATA_DIR = resolve(ROOT, 'data')
 const FLYERS_JSON = resolve(DATA_DIR, 'flyers.json')
 const FLYERS_FILES = resolve(DATA_DIR, 'flyers')
 
-const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 const AUTO_WINDOWS = ['d7', 'd3', 'd0']
 
 function loadList() {
@@ -232,27 +232,16 @@ export async function createFlyer(input) {
     })
     if (err) throw Object.assign(new Error(err), { status: 400 })
 
-    if (input.file?.buffer?.length) {
-      const mime = input.file.mime || ''
-      const okExt = /\.(jpe?g|png|webp|gif)$/i.test(input.file.filename || '')
-      const okMime = ALLOWED_MIME.has(mime)
-      if (mime && mime !== 'application/octet-stream' && !okMime) {
-        throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
-      }
-      if (!okMime && !okExt) {
-        throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
-      }
-    }
+    const detected = input.file?.buffer?.length ? assertImage(input.file) : null
 
     const id = randomUUID().slice(0, 8)
     const now = new Date().toISOString()
     let imagePath = null
 
-    if (input.file?.buffer?.length) {
+    if (detected) {
       const dir = join(FLYERS_FILES, id)
       mkdirSync(dir, { recursive: true })
-      const ext = extname(input.file.filename) || mimeExt(input.file.mime) || '.jpg'
-      const name = `flyer${ext}`
+      const name = `flyer${detected.ext}`
       writeFileSync(join(dir, name), input.file.buffer)
       imagePath = `data/flyers/${id}/${name}`
     }
@@ -322,14 +311,6 @@ export async function moderateFlyer(id, opts) {
   })
 }
 
-function mimeExt(mime) {
-  if (mime === 'image/png') return '.png'
-  if (mime === 'image/webp') return '.webp'
-  if (mime === 'image/gif') return '.gif'
-  if (mime === 'image/jpeg') return '.jpg'
-  return ''
-}
-
 /**
  * @param {string} id
  * @param {{
@@ -366,25 +347,14 @@ export async function updateFlyer(id, input) {
     })
     if (err) throw Object.assign(new Error(err), { status: 400 })
 
-    if (hasNewFile) {
-      const mime = input.file.mime || ''
-      const okExt = /\.(jpe?g|png|webp|gif)$/i.test(input.file.filename || '')
-      const okMime = ALLOWED_MIME.has(mime)
-      if (mime && mime !== 'application/octet-stream' && !okMime) {
-        throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
-      }
-      if (!okMime && !okExt) {
-        throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
-      }
-    }
+    const detected = hasNewFile ? assertImage(input.file) : null
 
     let imagePath = prev.imagePath || null
-    if (hasNewFile) {
+    if (detected) {
       try { removeFlyerDir(id) } catch { /* ignore */ }
       const dir = join(FLYERS_FILES, id)
       mkdirSync(dir, { recursive: true })
-      const ext = extname(input.file.filename) || mimeExt(input.file.mime) || '.jpg'
-      const name = `flyer${ext}`
+      const name = `flyer${detected.ext}`
       writeFileSync(join(dir, name), input.file.buffer)
       imagePath = `data/flyers/${id}/${name}`
     }

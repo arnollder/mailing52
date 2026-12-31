@@ -22,13 +22,13 @@ export function readJsonFile(path, fallback) {
   try {
     raw = readFileSync(path, 'utf8')
   } catch (err) {
-    throw Object.assign(new Error(`не прочитался ${path}`), { status: 500, cause: err })
+    throw Object.assign(new Error('не прочитался файл данных'), { status: 500, cause: err })
   }
   if (!String(raw).trim()) return fallback
   try {
     return JSON.parse(raw)
   } catch (err) {
-    throw Object.assign(new Error(`битый json ${path} — запись остановлена`), { status: 500, cause: err })
+    throw Object.assign(new Error('битый json данных — запись остановлена'), { status: 500, cause: err })
   }
 }
 
@@ -36,7 +36,7 @@ export function writeJsonFile(path, data) {
   mkdirSync(dirname(path), { recursive: true })
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`
   try {
-    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
+    writeFileSync(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: 'utf8', mode: 0o640 })
     renameSync(tmp, path)
   } catch (err) {
     try { unlinkSync(tmp) } catch { /* ignore */ }

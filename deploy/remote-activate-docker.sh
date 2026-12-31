@@ -6,7 +6,12 @@ APP=/opt/mailing52
 cd "$APP"
 
 mkdir -p "$APP/data" "$APP/.wa-auth" "$APP/certbot/www" "$APP/certbot/conf" "$APP/dist"
+# uid/gid совпадают с USER mailing52 в Dockerfile
+chown -R 992:982 "$APP/data" "$APP/.wa-auth"
+find "$APP/data" -type d -exec chmod 750 {} +
+find "$APP/data" -type f -exec chmod 640 {} +
 chmod 700 "$APP/.wa-auth" || true
+find "$APP/.wa-auth" -type f -exec chmod 600 {} +
 chmod 600 "$APP/.env" 2>/dev/null || true
 
 if [[ ! -f "$APP/.env" ]]; then

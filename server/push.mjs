@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { resolve, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readJsonFile, writeJsonFile, withLock } from './json-store.mjs'
+import { assertPushEndpoint } from './http-safe.mjs'
 
 const require = createRequire(import.meta.url)
 const webpush = require('web-push')
@@ -65,8 +66,8 @@ export async function upsertPushSubscription(sub) {
 }
 
 function upsertPushSubscriptionLocked(sub) {
-  const endpoint = String(sub.endpoint || '').trim()
-  if (!endpoint || !sub.keys?.p256dh || !sub.keys?.auth) {
+  const endpoint = assertPushEndpoint(sub.endpoint)
+  if (!sub.keys?.p256dh || !sub.keys?.auth) {
     throw Object.assign(new Error('некорректная подписка'), { status: 400 })
   }
   const list = loadSubs()

@@ -12,21 +12,7 @@
     <meta name="apple-mobile-web-app-title" content="Рассылка М52" />
     <title>Digital М52 — рассылка</title>
     <meta name="description" content="Рабочий стол оператора рассылки комитета Digital АН М52" />
-    <script>
-      (function () {
-        try {
-          var t = localStorage.getItem('mailing52-theme')
-          if (t !== 'light' && t !== 'dark') {
-            t = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
-          }
-          document.documentElement.dataset.theme = t
-          document.documentElement.style.colorScheme = t
-        } catch (e) {
-          document.documentElement.dataset.theme = 'light'
-          document.documentElement.style.colorScheme = 'light'
-        }
-      })()
-    </script>
+    <script src="/theme-init.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link

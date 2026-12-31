@@ -5,17 +5,16 @@ import { randomUUID } from 'node:crypto'
 import {
   mkdirSync, writeFileSync, existsSync, unlinkSync
 } from 'node:fs'
-import { resolve, dirname, extname, join } from 'node:path'
+import { resolve, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { readJsonFile, writeJsonFile, withLock } from './json-store.mjs'
+import { assertImage } from './image-guard.mjs'
 
 const __dirname = dirname(fileURLToPath(import.meta.url))
 const ROOT = resolve(__dirname, '..')
 const DATA = resolve(ROOT, 'data')
 const JSON_PATH = resolve(DATA, 'site-chats.json')
 const FILES_DIR = resolve(DATA, 'site-chat-files')
-
-const ALLOWED_MIME = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 
 function loadStore() {
   const raw = readJsonFile(JSON_PATH, { threads: [], messages: [] })
@@ -157,15 +156,7 @@ function unlinkMessageFiles(message) {
 function validateFiles(files) {
   for (const f of files || []) {
     if (!f?.buffer?.length) continue
-    const mime = f.mime || ''
-    const okExt = /\.(jpe?g|png|webp|gif)$/i.test(f.filename || '')
-    const okMime = ALLOWED_MIME.has(mime)
-    if (mime && mime !== 'application/octet-stream' && !okMime) {
-      throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
-    }
-    if (!okMime && !okExt) {
-      throw Object.assign(new Error('только jpeg/png/webp/gif'), { status: 400 })
-    }
+    f.detected = assertImage(f)
   }
 }
 
@@ -294,7 +285,7 @@ function addMessageLocked(input) {
     const dir = join(FILES_DIR, input.threadId)
     mkdirSync(dir, { recursive: true })
     files.forEach((f, idx) => {
-      const ext = extname(f.filename) || mimeExt(f.mime)
+      const ext = f.detected?.ext || mimeExt(f.mime)
       const name = `${id}-${idx}${ext}`
       writeFileSync(join(dir, name), f.buffer)
       imagePaths.push(`data/site-chat-files/${input.threadId}/${name}`)
